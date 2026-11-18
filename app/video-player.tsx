@@ -43,6 +43,8 @@ export default function VideoPlayer({
 }: VideoPlayerProps) {
   const player = useRef<HTMLVideoElement>(null);
   const frame = useRef<HTMLDivElement>(null);
+  const videoRef = player;
+  const playerContainerRef = frame;
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const latest = useRef<Snapshot>({
     currentTime: initialProgress?.currentTime ?? 0,
@@ -89,9 +91,59 @@ export default function VideoPlayer({
   );
 
   useEffect(() => {
-    const onFs = () => setFullscreen(document.fullscreenElement === frame.current);
-    document.addEventListener("fullscreenchange", onFs);
-    return () => document.removeEventListener("fullscreenchange", onFs);
+    const updateFsState = () => {
+      if (typeof document === "undefined") return;
+      const doc = document as unknown as {
+        fullscreenElement?: Element;
+        webkitFullscreenElement?: Element;
+        mozFullScreenElement?: Element;
+        msFullscreenElement?: Element;
+      };
+      const vid = videoRef.current as unknown as {
+        webkitDisplayingFullscreen?: boolean;
+        webkitIsFullScreen?: boolean;
+      } | null;
+
+      const isDocFs = Boolean(
+        doc.fullscreenElement === playerContainerRef.current ||
+          doc.webkitFullscreenElement === playerContainerRef.current ||
+          doc.mozFullScreenElement === playerContainerRef.current ||
+          doc.msFullscreenElement === playerContainerRef.current,
+      );
+
+      const isVidFs = Boolean(
+        vid && (vid.webkitDisplayingFullscreen || vid.webkitIsFullScreen),
+      );
+
+      setFullscreen(isDocFs || isVidFs);
+    };
+
+    const docEvents = [
+      "fullscreenchange",
+      "webkitfullscreenchange",
+      "mozfullscreenchange",
+      "MSFullscreenChange",
+    ];
+
+    docEvents.forEach((ev) => document.addEventListener(ev, updateFsState));
+
+    const vidEl = videoRef.current as unknown as {
+      addEventListener?: (ev: string, cb: () => void) => void;
+      removeEventListener?: (ev: string, cb: () => void) => void;
+    } | null;
+
+    if (vidEl && typeof vidEl.addEventListener === "function") {
+      vidEl.addEventListener("webkitbeginfullscreen", updateFsState);
+      vidEl.addEventListener("webkitendfullscreen", updateFsState);
+    }
+
+    return () => {
+      docEvents.forEach((ev) => document.removeEventListener(ev, updateFsState));
+      if (vidEl && typeof vidEl.removeEventListener === "function") {
+        vidEl.removeEventListener("webkitbeginfullscreen", updateFsState);
+        vidEl.removeEventListener("webkitendfullscreen", updateFsState);
+      }
+    };
   }, []);
 
   useEffect(() => () => clearHideTimer(), [clearHideTimer]);
@@ -110,7 +162,11 @@ export default function VideoPlayer({
       try {
         const response = await fetch("/api/progress", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          headers: {
+            "Content-Type": "application/json",
+            "bypass-tunnel-reminder": "true",
+          },
           keepalive: true,
           body: JSON.stringify({
             courseId,
@@ -269,11 +325,80 @@ export default function VideoPlayer({
 
   async function toggleFullscreen() {
     try {
-      if (document.fullscreenElement === frame.current)
-        await document.exitFullscreen();
-      else if (frame.current?.requestFullscreen) await frame.current.requestFullscreen();
+      const container = playerContainerRef.current as unknown as {
+        requestFullscreen?: () => Promise<void>;
+        webkitRequestFullscreen?: () => void;
+        mozRequestFullScreen?: () => void;
+        msRequestFullscreen?: () => void;
+      } | null;
+
+      const video = videoRef.current as unknown as {
+        webkitDisplayingFullscreen?: boolean;
+        webkitIsFullScreen?: boolean;
+        webkitEnterFullscreen?: () => void;
+        webkitExitFullscreen?: () => void;
+      } | null;
+
+      const doc = document as unknown as {
+        fullscreenElement?: Element;
+        webkitFullscreenElement?: Element;
+        mozFullScreenElement?: Element;
+        msFullscreenElement?: Element;
+        exitFullscreen?: () => Promise<void>;
+        webkitExitFullscreen?: () => void;
+        mozCancelFullScreen?: () => void;
+        msExitFullscreen?: () => void;
+      };
+
+      const isCurrentFs = Boolean(
+        doc.fullscreenElement ||
+          doc.webkitFullscreenElement ||
+          doc.mozFullScreenElement ||
+          doc.msFullscreenElement ||
+          (video && (video.webkitDisplayingFullscreen || video.webkitIsFullScreen)),
+      );
+
+      if (isCurrentFs) {
+        // ออกจากโหมดเต็มจอ
+        if (doc.exitFullscreen) {
+          await doc.exitFullscreen();
+        } else if (doc.webkitExitFullscreen) {
+          doc.webkitExitFullscreen();
+        } else if (doc.mozCancelFullScreen) {
+          doc.mozCancelFullScreen();
+        } else if (doc.msExitFullscreen) {
+          doc.msExitFullscreen();
+        } else if (video && typeof video.webkitExitFullscreen === "function") {
+          video.webkitExitFullscreen();
+        }
+      } else {
+        // เข้าสู่โหมดเต็มจอ
+        // 1. ลองเรียก Standard API บน Container (Desktop / Android)
+        if (container && typeof container.requestFullscreen === "function") {
+          await container.requestFullscreen();
+        } else if (container && typeof container.webkitRequestFullscreen === "function") {
+          container.webkitRequestFullscreen();
+        } else if (container && typeof container.mozRequestFullScreen === "function") {
+          container.mozRequestFullScreen();
+        } else if (container && typeof container.msRequestFullscreen === "function") {
+          container.msRequestFullscreen();
+        } else if (video && typeof video.webkitEnterFullscreen === "function") {
+          // 2. iOS Safari Mobile Fallback บนแท็ก <video> โดยตรง
+          video.webkitEnterFullscreen();
+        }
+      }
     } catch {
-      // Fullscreen may be unavailable (permissions/unsupported); ignore.
+      // Fallback สำหรับกรณี Container requestFullscreen ถูกปฏิเสธหรือไม่รองรับบน Mobile (iOS) ให้ลองที่ตัว video
+      const video = videoRef.current as unknown as {
+        webkitEnterFullscreen?: () => void;
+      } | null;
+      if (video && typeof video.webkitEnterFullscreen === "function") {
+        try {
+          video.webkitEnterFullscreen();
+        } catch {
+          // Fullscreen unavailable; ignore.
+        }
+      }
     }
   }
 
@@ -466,7 +591,7 @@ export default function VideoPlayer({
               />
             </div>
             <span
-              className="video-save-pill"
+              className="video-save-pill shrink-0 inline-flex items-center gap-1.5"
               role="status"
               title={
                 completed
@@ -474,8 +599,11 @@ export default function VideoPlayer({
                   : `รับชมแล้ว ${watchedPercent}% (ไม่สามารถกรอข้ามไปข้างหน้าได้)`
               }
             >
+              {saveState === "saving" && (
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+              )}
               {saveState === "saving"
-                ? "กำลังบันทึก…"
+                ? "กำลังบันทึก"
                 : saveState === "error"
                   ? "บันทึกไม่สำเร็จ"
                   : completed

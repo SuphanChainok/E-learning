@@ -14,7 +14,7 @@ const sourceCourses: Course[] = [
     subtitle: "Luxury Electric Mobility & Experience",
     category: "ผลิตภัณฑ์ยานยนต์",
     company: "AAG+",
-    thumbnail: "/images/courses/aag-zeekr.jpg",
+    thumbnail: "/images/courses/aag-real-1.jpg",
     description:
       "เจาะลึกสเปก เทคโนโลยีความปลอดภัย นวัตกรรมแบตเตอรี่ และจุดเด่นของ ZEEKR 009 (Luxury MPV) และ ZEEKR X (Compact SUV) เพื่อการนำเสนออย่างมืออาชีพ",
     instructor: "ZEEKR Product Specialist",
@@ -61,7 +61,7 @@ const sourceCourses: Course[] = [
     subtitle: "Excellence in Customer Experience",
     category: "การขายและบริการ",
     company: "AAG+",
-    thumbnail: "/images/courses/aag-sales.jpg",
+    thumbnail: "/images/courses/aag-real-1.jpg",
     description:
       "มาตรฐานการต้อนรับระดับพรีเมียม การนำเสนอฟีเจอร์รถยนต์ไฟฟ้า การเจรจาต่อรอง และกระบวนการส่งมอบรถยนต์สร้างความประทับใจสูงสุด",
     instructor: "ฝ่ายพัฒนาการขายและบริการ AAG+",
@@ -108,7 +108,7 @@ const sourceCourses: Course[] = [
     subtitle: "High-Voltage Systems & Safety",
     category: "ทักษะช่างเทคนิค",
     company: "AAG+",
-    thumbnail: "/images/courses/aag-ev-battery.jpg",
+    thumbnail: "/images/courses/aag-real-2.jpg",
     description:
       "เข้าใจสถาปัตยกรรมระบบขับเคลื่อนไฟฟ้า มอเตอร์ขับเคลื่อน แบตเตอรี่แรงดันสูง (High-Voltage Architecture) และมาตรฐานความปลอดภัยในการซ่อมบำรุง",
     instructor: "ทีมเทคนิคและวิศวกรรมยานยนต์ EV",
@@ -159,7 +159,7 @@ const sourceCourses: Course[] = [
     subtitle: "Sustainable Biomass Fuel Solutions",
     category: "ผลิตภัณฑ์ชีวมวล",
     company: "ABM",
-    thumbnail: "/images/courses/abm-biomass.jpg",
+    thumbnail: "/images/courses/abm-real-4.jpg",
     description:
       "คุณสมบัติ ค่าความร้อน (Calorific Value) ค่าความชื้น และการเลือกใช้เชื้อเพลิงชีวมวลแต่ละประเภทให้เหมาะกับหม้อต้มไอน้ำ (Boiler) ในภาคอุตสาหกรรม",
     instructor: "ฝ่ายพัฒนาธุรกิจพลังงานชีวมวล ABM",
@@ -206,7 +206,7 @@ const sourceCourses: Course[] = [
     subtitle: "Quality Control & Sampling Standard",
     category: "ควบคุมคุณภาพ",
     company: "ABM",
-    thumbnail: "/images/courses/abm-qc.jpg",
+    thumbnail: "/images/courses/abm-real-6.jpg",
     description:
       "ขั้นตอนการสุ่มตัวอย่าง (Sampling) การตรวจวัดค่าความชื้น ปริมาณเถ้า (Ash Content) และมาตรฐานการตรวจรับและส่งมอบเชื้อเพลิงให้กับโรงไฟฟ้าชีวมวล",
     instructor: "ฝ่ายควบคุมคุณภาพและห้องปฏิบัติการ ABM",
@@ -257,7 +257,7 @@ const sourceCourses: Course[] = [
     subtitle: "Zero Accident & Yard Safety Standards",
     category: "ความปลอดภัย",
     company: "AGE",
-    thumbnail: "/images/courses/age-safety.jpg",
+    thumbnail: "/images/courses/age-real-3.jpg",
     description:
       "แนวทางการป้องกันอัคคีภัย การตรวจสอบอุณหภูมิกองถ่านหิน การใช้อุปกรณ์คุ้มครองความปลอดภัยส่วนบุคคล (PPE) และมาตรการควบคุมฝุ่นละออง",
     instructor: "ฝ่ายความปลอดภัย อาชีวอนามัย และสิ่งแวดล้อม (SHE) AGE",
@@ -304,7 +304,7 @@ const sourceCourses: Course[] = [
     subtitle: "Supply Chain & Multi-Modal Fleet Operations",
     category: "โลจิสติกส์",
     company: "AGE",
-    thumbnail: "/images/courses/age-logistics.jpg",
+    thumbnail: "/images/courses/age-real-4.jpg",
     description:
       "การบริหารจัดการเส้นทางเดินเรือลำเลียง มาตรฐานการบรรทุกสินค้าเทกองอย่างปลอดภัย และระบบบริหารจัดการกองยานพาหนะผ่านดาวเทียม (GPS Tracking)",
     instructor: "ฝ่ายปฏิบัติการโลจิสติกส์และกองเรือ AGE",
@@ -355,7 +355,7 @@ const sourceCourses: Course[] = [
     subtitle: "Your journey starts here",
     category: "องค์กรและวัฒนธรรม",
     company: "AAG+",
-    thumbnail: "/images/courses/fallback-aag.jpg",
+    thumbnail: "/images/courses/aag-real-2.jpg",
     description:
       "รู้จักตัวตน วิสัยทัศน์ และวิธีการทำงานร่วมกันของเรา พร้อมเริ่มต้นเส้นทางใหม่อย่างมั่นใจ",
     instructor: "ทีม People & Culture",
@@ -402,7 +402,7 @@ const sourceCourses: Course[] = [
     subtitle: "Work smarter, every day",
     category: "ทักษะดิจิทัล",
     company: "AGE",
-    thumbnail: "/images/courses/fallback-age.jpg",
+    thumbnail: "/images/courses/age-real-6.jpg",
     description:
       "จัดระเบียบงาน สื่อสารกับทีม และใช้เครื่องมือดิจิทัลให้เกิดประโยชน์ในทุกวัน",
     instructor: "ทีม Digital Transformation",
@@ -449,7 +449,7 @@ const sourceCourses: Course[] = [
     subtitle: "Think before you click",
     category: "ความปลอดภัย",
     company: "ABM",
-    thumbnail: "/images/courses/fallback-abm.jpg",
+    thumbnail: "/images/courses/abm-real-5.jpg",
     description:
       "รู้ทันอีเมลหลอกลวง ปกป้องข้อมูลสำคัญ และสร้างพฤติกรรมการใช้งานที่ปลอดภัย",
     instructor: "ทีม IT Security",
@@ -496,7 +496,7 @@ const sourceCourses: Course[] = [
     subtitle: "Better conversations, better teams",
     category: "พัฒนาตนเอง",
     company: "AGE",
-    thumbnail: "/images/courses/fallback-age.jpg",
+    thumbnail: "/images/courses/age-real-7.jpg",
     description:
       "ฝึกฟังอย่างตั้งใจ สื่อสารให้ตรงประเด็น และให้ feedback ที่สร้างการเปลี่ยนแปลง",
     instructor: "ทีม Learning & Development",

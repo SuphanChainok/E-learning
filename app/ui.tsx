@@ -10,6 +10,7 @@ import {
   Award,
   X,
 } from "lucide-react";
+import dynamic from "next/dynamic";
 import {
   type PublicUser,
   type PublicCourse,
@@ -24,6 +25,8 @@ import {
   type Company,
   getRoleLabel,
   normalizeRole,
+  normalizeCompanyCode,
+  resolveCourseCompany,
   canManageCourses,
   isAdminRole,
   sortCoursesLatestFirst,
@@ -33,15 +36,85 @@ import { courseProgress } from "../lib/course-progress";
 import { formatLessonTitle } from "../lib/lesson-format";
 import Navbar from "../components/layout/Navbar";
 import Sidebar, { type NavItem } from "../components/layout/Sidebar";
-import DashboardView from "../components/views/DashboardView";
-import MyCoursesView from "../components/views/MyCoursesView";
-import CatalogView from "../components/views/CatalogView";
-import AdminView from "../components/views/AdminView";
-import CertificatesView from "../components/views/CertificatesView";
-import ClassroomView from "../components/views/ClassroomView";
-import LoginView from "../components/views/LoginView";
-import CertificateModal from "../components/modals/CertificateModal";
-import CourseAccessModal from "../components/modals/CourseAccessModal";
+import EnterpriseLoader from "../components/common/EnterpriseLoader";
+import ViewLoading from "../components/common/ViewLoading";
+import FullScreenLoader from "../components/common/FullScreenLoader";
+
+// Code-splitting (Lazy Load ทีละหน้า เข้าหน้าไหนโหลดหน้านั้น)
+const DashboardView = dynamic(() => import("../components/views/DashboardView"), {
+  loading: () => <ViewLoading text="กำลังเตรียมข้อมูลแดชบอร์ด..." subtext="กรุณารอสักครู่ ระบบกำลังจัดเตรียมข้อมูลสำหรับคุณ" />,
+});
+const MyCoursesView = dynamic(() => import("../components/views/MyCoursesView"), {
+  loading: () => <ViewLoading text="กำลังโหลดคอร์สของฉัน..." />,
+});
+const CatalogView = dynamic(() => import("../components/views/CatalogView"), {
+  loading: () => <ViewLoading text="กำลังโหลดคลังบทเรียน..." />,
+});
+const AdminView = dynamic(() => import("../components/views/AdminView"), {
+  loading: () => <ViewLoading text="กำลังโหลดระบบจัดการ..." />,
+});
+const CertificatesView = dynamic(() => import("../components/views/CertificatesView"), {
+  loading: () => <ViewLoading text="กำลังโหลดใบประกาศนียบัตร..." />,
+});
+const ClassroomView = dynamic(() => import("../components/views/ClassroomView"), {
+  loading: () => <ViewLoading text="กำลังโหลดห้องเรียน..." />,
+});
+const LoginView = dynamic(() => import("../components/views/LoginView"), {
+  loading: () => <ViewLoading text="กำลังโหลดหน้าเข้าสู่ระบบ..." />,
+});
+const ProfileView = dynamic(() => import("../components/views/ProfileView"), {
+  loading: () => <ViewLoading text="กำลังโหลดข้อมูลโปรไฟล์..." />,
+});
+const ProfileModal = dynamic(() => import("../components/modals/ProfileModal"), {
+  ssr: false,
+});
+const CertificateModal = dynamic(() => import("../components/modals/CertificateModal"), {
+  ssr: false,
+});
+const CourseAccessModal = dynamic(() => import("../components/modals/CourseAccessModal"), {
+  ssr: false,
+});
+
+function getApiEndpoint(path: string): string {
+  const normalizedPath = path.startsWith("/api/")
+    ? path
+    : path.startsWith("/")
+      ? `/api${path}`
+      : `/api/${path}`;
+
+  const configuredBase = (
+    process.env.NEXT_PUBLIC_API_URL ||
+    process.env.NEXT_PUBLIC_SITE_URL ||
+    ""
+  )
+    .trim()
+    .replace(/\/+$/, "");
+
+  if (typeof window !== "undefined") {
+    if (configuredBase) {
+      try {
+        const cfgUrl = new URL(configuredBase);
+        if (cfgUrl.origin === window.location.origin) {
+          return `${cfgUrl.origin}${normalizedPath}`;
+        }
+      } catch { }
+    }
+    return normalizedPath;
+  }
+
+  return configuredBase ? `${configuredBase}${normalizedPath}` : normalizedPath;
+}
+
+async function safeParseJson(r: Response) {
+  const text = await r.text();
+  try {
+    return text ? JSON.parse(text) : {};
+  } catch {
+    throw new Error(
+      `เซิร์ฟเวอร์ตอบกลับในรูปแบบที่ไม่ใช่ JSON (HTTP ${r.status}) กรุณารีเฟรชหน้าเว็บอีกครั้ง`,
+    );
+  }
+}
 
 async function api<K extends keyof ApiResponses>(
   path: K,
@@ -53,9 +126,13 @@ async function api(
   body?: unknown,
 ): Promise<{ ok: boolean; user: PublicUser; passed: boolean; id: string }>;
 async function api(path: string, method = "GET", body?: unknown) {
-  const r = await fetch("/api/" + path, {
+  const r = await fetch(getApiEndpoint(path), {
     method,
-    headers: { "Content-Type": "application/json" },
+    credentials: "same-origin",
+    headers: {
+      "Content-Type": "application/json",
+      "bypass-tunnel-reminder": "true",
+    },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
   if (r.status === 401 && path !== "auth/session" && path !== "auth/login") {
@@ -64,7 +141,7 @@ async function api(path: string, method = "GET", body?: unknown) {
     }
     throw Error("เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่อีกครั้ง");
   }
-  const data = await r.json();
+  const data = await safeParseJson(r);
   if (!r.ok) throw Error(data.error || "เกิดข้อผิดพลาด");
   return data;
 }
@@ -74,11 +151,13 @@ async function uploadVideoFile(
 ): Promise<{ ok: boolean; url: string; filename: string }> {
   const formData = new FormData();
   formData.append("video", file);
-  const r = await fetch("/api/admin/upload", {
+  const r = await fetch(getApiEndpoint("admin/upload"), {
     method: "POST",
+    credentials: "same-origin",
+    headers: { "bypass-tunnel-reminder": "true" },
     body: formData,
   });
-  const data = await r.json();
+  const data = await safeParseJson(r);
   if (!r.ok) throw Error(data.error || "อัปโหลดวิดีโอไม่สำเร็จ");
   return data;
 }
@@ -88,11 +167,13 @@ async function uploadCoverImage(
 ): Promise<{ ok: boolean; url: string; filename: string }> {
   const formData = new FormData();
   formData.append("image", file);
-  const r = await fetch("/api/admin/upload-image", {
+  const r = await fetch(getApiEndpoint("admin/upload-image"), {
     method: "POST",
+    credentials: "same-origin",
+    headers: { "bypass-tunnel-reminder": "true" },
     body: formData,
   });
-  const data = await r.json();
+  const data = await safeParseJson(r);
   if (!r.ok) throw Error(data.error || "อัปโหลดรูปภาพไม่สำเร็จ");
   return data;
 }
@@ -141,10 +222,10 @@ const emptyCourse = (company: Company = "AGE"): CourseDraft => ({
   company,
   thumbnail:
     company === "ABM"
-      ? "/images/courses/abm-biomass.jpg"
+      ? "/images/courses/abm-real-1.jpg"
       : company === "AAG+"
-        ? "/images/courses/aag-zeekr.jpg"
-        : "/images/courses/age-safety.jpg",
+        ? "/images/courses/aag-real-1.jpg"
+        : "/images/courses/age-real-1.jpg",
   instructor:
     company === "ABM"
       ? "ABM Academy"
@@ -165,12 +246,28 @@ const emptyCourse = (company: Company = "AGE"): CourseDraft => ({
   quiz: { question: "", options: ["", "", ""], answer: 0 },
 });
 
-export default function Academy() {
-  const [user, setUser] = useState<PublicUser | null>(null);
+export default function Academy({
+  initialReady = false,
+  initialUser = null,
+  initialCourses = [],
+  initialProgress = [],
+}: {
+  initialReady?: boolean;
+  initialUser?: PublicUser | null;
+  initialCourses?: PublicCourse[];
+  initialProgress?: Progress[];
+}) {
+  const [user, setUser] = useState<PublicUser | null>(initialUser);
 
   return (
     <CompanyProvider user={user}>
-      <AcademyContent user={user} setUser={setUser} />
+      <AcademyContent
+        user={user}
+        setUser={setUser}
+        initialReady={initialReady}
+        initialCourses={initialCourses}
+        initialProgress={initialProgress}
+      />
     </CompanyProvider>
   );
 }
@@ -178,18 +275,24 @@ export default function Academy() {
 function AcademyContent({
   user,
   setUser,
+  initialReady = false,
+  initialCourses = [],
+  initialProgress = [],
 }: {
   user: PublicUser | null;
   setUser: (u: PublicUser | null) => void;
+  initialReady?: boolean;
+  initialCourses?: PublicCourse[];
+  initialProgress?: Progress[];
 }) {
   const { activeCompany, companyInfo } = useCompany();
-  const [ready, setReady] = useState(false),
+  const [ready, setReady] = useState(initialReady),
     [demo, setDemo] = useState(false),
     [fallback, setFallback] = useState(false),
     [dbError, setDbError] = useState<string | null>(null),
     [view, setView] = useState<View>("dashboard"),
-    [courses, setCourses] = useState<PublicCourse[]>([]),
-    [progress, setProgress] = useState<Progress[]>([]),
+    [courses, setCourses] = useState<PublicCourse[]>(initialCourses),
+    [progress, setProgress] = useState<Progress[]>(initialProgress),
     [query, setQuery] = useState(""),
     [category, setCategory] = useState("ทั้งหมด"),
     [selected, setSelected] = useState<PublicCourse | null>(null),
@@ -223,7 +326,9 @@ function AcademyContent({
     [otpExpireCountdown, setOtpExpireCountdown] = useState(0),
     [otpInfoMessage, setOtpInfoMessage] = useState(""),
     [adminPasswordMode, setAdminPasswordMode] = useState(false),
-    [certificate, setCertificate] = useState<PublicCourse | null>(null);
+    [certificate, setCertificate] = useState<PublicCourse | null>(null),
+    [profileModalOpen, setProfileModalOpen] = useState(false),
+    [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
 
   const notify = useCallback(
     (e: unknown) => setError(e instanceof Error ? e.message : String(e)),
@@ -232,7 +337,9 @@ function AcademyContent({
 
   const refresh = useCallback(
     async (comp: Company = activeCompany) => {
-      const coursesPath = comp ? `courses?company=${comp}` : "courses";
+      const coursesPath = comp
+        ? `courses?company=${encodeURIComponent(comp)}`
+        : "courses";
       const [c, p] = await Promise.all([
         api(coursesPath as "courses"),
         api("progress"),
@@ -244,6 +351,10 @@ function AcademyContent({
   );
 
   useEffect(() => {
+    const safetyTimer = window.setTimeout(() => {
+      setReady(true);
+    }, 3000);
+
     const params = new URLSearchParams(window.location.search);
     const oauthError = params.get("error");
     if (oauthError) {
@@ -259,7 +370,12 @@ function AcademyContent({
         if (d.user) await refresh(activeCompany);
       })
       .catch(notify)
-      .finally(() => setReady(true));
+      .finally(() => {
+        window.clearTimeout(safetyTimer);
+        setReady(true);
+      });
+
+    return () => window.clearTimeout(safetyTimer);
   }, [notify, refresh, activeCompany, setUser]);
 
   useEffect(() => {
@@ -273,7 +389,7 @@ function AcademyContent({
   useEffect(() => {
     if (view === "admin" && user && canManageCourses(user.role)) {
       const adminPath = activeCompany
-        ? `admin/courses?company=${activeCompany}`
+        ? `admin/courses?company=${encodeURIComponent(activeCompany)}`
         : "admin/courses";
       Promise.all([api(adminPath as "admin/courses"), api("admin/report")])
         .then(([c, r]) => {
@@ -323,9 +439,14 @@ function AcademyContent({
   }, []);
 
   // Filter courses by activeCompany on frontend for immediate UI responsiveness and company isolation
-  const resolveCourseComp = (c: PublicCourse) => c.company || "AGE";
+  const resolveCourseComp = (c: PublicCourse) =>
+    normalizeCompanyCode(c.companyId || c.company || resolveCourseCompany(c));
   const companyCourses = useMemo(() => {
-    const list = courses.filter((c) => resolveCourseComp(c) === activeCompany);
+    const target = normalizeCompanyCode(activeCompany);
+    const list = courses.filter((c) => {
+      const comp = resolveCourseComp(c);
+      return comp === target || comp === "ALL" || comp === "all";
+    });
     return sortCoursesLatestFirst(list);
   }, [courses, activeCompany]);
 
@@ -379,12 +500,16 @@ function AcademyContent({
     setError("");
     setOtpInfoMessage("");
     try {
-      const r = await fetch("/api/auth/send-otp", {
+      const r = await fetch(getApiEndpoint("auth/send-otp"), {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          "bypass-tunnel-reminder": "true",
+        },
         body: JSON.stringify({ email: cleanEmail }),
       });
-      const data = await r.json();
+      const data = await safeParseJson(r);
       if (!r.ok) throw new Error(data.error || "ไม่สามารถส่งรหัส OTP ได้");
       setOtpEmail(data.email || cleanEmail);
       setOtpStep("otp");
@@ -410,10 +535,33 @@ function AcademyContent({
     setError("");
     try {
       const b = Object.fromEntries(new FormData(e.currentTarget));
-      const d = await api("auth/login", "POST", b);
-      setUser(d.user);
-      await refresh();
-      window.scrollTo({ top: 0 });
+      const res = await fetch(getApiEndpoint("auth/login"), {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          "bypass-tunnel-reminder": "true",
+        },
+        body: JSON.stringify(b),
+      });
+      const d = await safeParseJson(res);
+      if (!res.ok) throw new Error(d.error || "เกิดข้อผิดพลาดในการเข้าสู่ระบบ");
+
+      if (d.isFirstTime) {
+        setError("");
+        alert(d.message || "ระบบได้ส่งลิงก์สำหรับตั้งรหัสผ่านครั้งแรกไปยังอีเมลของคุณแล้ว");
+        return;
+      }
+
+      if (d.user) {
+        setUser(d.user);
+        if (!d.user.company && window.location.pathname !== "/onboarding/select-company") {
+          window.location.href = "/onboarding/select-company";
+          return;
+        }
+        await refresh();
+        window.scrollTo({ top: 0 });
+      }
     } catch (e) {
       notify(e);
     } finally {
@@ -431,12 +579,16 @@ function AcademyContent({
     setBusy(true);
     setError("");
     try {
-      const r = await fetch("/api/auth/verify-otp", {
+      const r = await fetch(getApiEndpoint("auth/verify-otp"), {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          "bypass-tunnel-reminder": "true",
+        },
         body: JSON.stringify({ email: otpEmail, otp: cleanOtp }),
       });
-      const data = await r.json();
+      const data = await safeParseJson(r);
       if (!r.ok)
         throw new Error(data.error || "รหัส OTP ไม่ถูกต้องหรือหมดอายุ");
       setUser(data.user);
@@ -510,6 +662,11 @@ function AcademyContent({
   }
 
   function navigate(v: View) {
+    if (v === "profile") {
+      setProfileModalOpen(true);
+      setMobile(false);
+      return;
+    }
     window.scrollTo({ top: 0 });
     setView(v);
     setSelected(null);
@@ -528,15 +685,23 @@ function AcademyContent({
     setError("");
   }
 
-  function openCourse(c: PublicCourse) {
+  function openCourse(c: PublicCourse, targetLessonIndex?: number) {
     window.scrollTo({ top: 0 });
     setSelected(c);
-    setLesson(
-      Math.max(
-        0,
-        c.lessons.findIndex((l) => !pFor(c.id)?.completed?.includes(l.id)),
-      ),
-    );
+    if (
+      typeof targetLessonIndex === "number" &&
+      targetLessonIndex >= 0 &&
+      targetLessonIndex < c.lessons.length
+    ) {
+      setLesson(targetLessonIndex);
+    } else {
+      setLesson(
+        Math.max(
+          0,
+          c.lessons.findIndex((l) => !pFor(c.id)?.completed?.includes(l.id)),
+        ),
+      );
+    }
     setAnswer(null);
     setQuizResult("");
     setError("");
@@ -741,7 +906,7 @@ function AcademyContent({
       await api("admin/courses", editor.id ? "PUT" : "POST", coursePayload);
       await refresh(activeCompany);
       const adminPath = activeCompany
-        ? `admin/courses?company=${activeCompany}`
+        ? `admin/courses?company=${encodeURIComponent(activeCompany)}`
         : "admin/courses";
       setAdminCourses((await api(adminPath as "admin/courses")).courses);
       setEditor(null);
@@ -759,7 +924,7 @@ function AcademyContent({
       await api("admin/courses/" + c.id, "DELETE");
       await refresh(activeCompany);
       const adminPath = activeCompany
-        ? `admin/courses?company=${activeCompany}`
+        ? `admin/courses?company=${encodeURIComponent(activeCompany)}`
         : "admin/courses";
       setAdminCourses((await api(adminPath as "admin/courses")).courses);
     } catch (e) {
@@ -843,8 +1008,12 @@ function AcademyContent({
     setSyncingUsers(true);
     setSyncStatus("");
     try {
-      const res = await fetch("/api/sync-users", { method: "POST" });
-      const data = await res.json();
+      const res = await fetch(getApiEndpoint("sync-users"), {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "bypass-tunnel-reminder": "true" },
+      });
+      const data = await safeParseJson(res);
       if (!res.ok || !data.ok) {
         throw new Error(data.error || "ซิงค์ข้อมูลผู้ใช้ไม่สำเร็จ");
       }
@@ -904,27 +1073,11 @@ function AcademyContent({
 
   if (!ready)
     return (
-      <div className="loading">
-        <div className="brand flex items-center gap-3.5">
-          <div className="w-14 h-14 rounded-2xl bg-white border border-slate-200/90 p-1.5 flex items-center justify-center flex-shrink-0 shadow-md">
-            <Image
-              src={companyInfo?.logoPath || "/images/logos/age-logo.png"}
-              alt={companyInfo?.name || "AGE Group"}
-              width={48}
-              height={48}
-              className="w-full h-full object-contain"
-              priority
-            />
-          </div>
-          <span className="brand-copy text-left">
-            <span className="brand-title">
-              {companyInfo?.shortName || "AGE Group"}
-            </span>
-            <small>{companyInfo?.headerSubtitle || "LEARNING ACADEMY"}</small>
-          </span>
-        </div>
-        <p>กำลังเตรียมพื้นที่เรียนรู้ของคุณ…</p>
-      </div>
+      <FullScreenLoader
+        text="กำลังเตรียมพื้นที่เรียนรู้ของคุณ..."
+        subtext="กรุณารอสักครู่ ระบบกำลังยืนยันความปลอดภัยและจัดเตรียมหลักสูตร"
+        logoUrl={companyInfo?.logoPath || "/images/logos/age-logo.png"}
+      />
     );
 
   if (!user)
@@ -984,8 +1137,15 @@ function AcademyContent({
         navigate={navigate}
         openCreateCourseModal={openCreateCourseModal}
         onLogout={handleLogout}
+        openProfileModal={() => setProfileModalOpen(true)}
+        isCollapsed={isSidebarCollapsed}
+        onToggleCollapse={() => setIsSidebarCollapsed((prev) => !prev)}
       />
-      <div className="main-area">
+      <div
+        className={`main-area ${
+          isSidebarCollapsed ? "collapsed md:ml-20" : "md:ml-64"
+        } transition-all duration-300 ease-in-out`}
+      >
         <Navbar
           user={user}
           view={view}
@@ -995,6 +1155,9 @@ function AcademyContent({
           setMobile={setMobile}
           demo={demo}
           fallback={fallback}
+          navigate={navigate}
+          openProfileModal={() => setProfileModalOpen(true)}
+          isCollapsed={isSidebarCollapsed}
         />
         <main className="content pt-20 md:pt-24">
           {fallback && (
@@ -1023,6 +1186,7 @@ function AcademyContent({
           >
             {selected ? (
               <ClassroomView
+                user={user}
                 selected={selected}
                 setSelected={setSelected}
                 lesson={lesson}
@@ -1108,14 +1272,27 @@ function AcademyContent({
               />
             ) : view === "my" ? (
               <MyCoursesView
+                user={user}
                 courses={companyCourses}
                 filtered={filtered}
+                certified={certified}
+                minutes={minutes}
                 query={query}
                 setQuery={setQuery}
                 category={category}
                 setCategory={setCategory}
                 percent={percent}
                 openCourse={openCourse}
+                setCertificate={setCertificate}
+                navigate={navigate}
+              />
+            ) : view === "profile" ? (
+              <ProfileView
+                user={user}
+                setUser={(updated) => setUser(updated)}
+                finishedCount={finished.length}
+                totalMinutes={minutes}
+                certifiedCount={certified.length}
                 navigate={navigate}
               />
             ) : (
@@ -1157,6 +1334,16 @@ function AcademyContent({
         demo={demo}
         pFor={pFor}
         onClose={() => setCertificate(null)}
+      />
+      <ProfileModal
+        isOpen={profileModalOpen}
+        onClose={() => setProfileModalOpen(false)}
+        user={user}
+        setUser={(updated) => setUser(updated)}
+        finishedCount={finished.length}
+        totalMinutes={minutes}
+        certifiedCount={certified.length}
+        navigate={navigate}
       />
     </div>
   );

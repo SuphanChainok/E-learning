@@ -77,6 +77,26 @@ test("GET /api/courses with company query returns only matching courses for admi
   for (const c of data.courses) {
     assert.equal(c.company, "ABM");
   }
+
+  // Test AAG+ with both unencoded '+' and encoded '%2B'
+  for (const queryUrl of [
+    "http://127.0.0.1:3000/api/courses?company=AAG+",
+    "http://127.0.0.1:3000/api/courses?company=AAG%2B",
+  ]) {
+    const aagReq = new NextRequest(queryUrl, {
+      headers: {
+        cookie: `aag_session=${sessionToken}`,
+      },
+    });
+    const aagRes = await getCoursesRoute(aagReq);
+    assert.equal(aagRes.status, 200);
+    const aagData = await aagRes.json();
+    assert.ok(Array.isArray(aagData.courses));
+    assert.ok(aagData.courses.length > 0, `Should return AAG+ courses for ${queryUrl}`);
+    for (const c of aagData.courses) {
+      assert.equal(c.company, "AAG+");
+    }
+  }
 });
 
 test("validateCourse preserves and sanitizes course thumbnail", () => {

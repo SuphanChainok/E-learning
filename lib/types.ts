@@ -1,8 +1,8 @@
 export type PrimaryRole = "admin" | "manager" | "employee";
 export type Role = PrimaryRole | "learner" | "student";
-export type View = "dashboard" | "catalog" | "my" | "certificates" | "admin";
+export type View = "dashboard" | "catalog" | "my" | "certificates" | "admin" | "profile";
 
-export type Company = "ABM" | "AGE" | "AAG+";
+export type Company = string;
 export const COMPANIES: Company[] = ["ABM", "AGE", "AAG+"];
 
 export { type CompanyConfig, COMPANIES_CONFIG } from "./company-config.ts";
@@ -10,9 +10,26 @@ import { type CompanyConfig, COMPANIES_CONFIG } from "./company-config.ts";
 export type CompanyInfo = CompanyConfig;
 export const COMPANIES_INFO: Record<Company, CompanyInfo> = COMPANIES_CONFIG;
 
-export function resolveCourseCompany(c: { id?: string; company?: Company | string }): Company {
-  if (c.company && (c.company === "ABM" || c.company === "AGE" || c.company === "AAG+")) {
-    return c.company as Company;
+export function normalizeCompanyCode(code?: string | null): string {
+  if (!code) return "";
+  const trimmed = String(code).trim();
+  if (trimmed.toUpperCase() === "AAG" || trimmed.toUpperCase() === "AAG+") {
+    return "AAG+";
+  }
+  return trimmed;
+}
+
+export function resolveCourseCompany(c: {
+  id?: string;
+  company?: Company | string;
+  companyId?: string;
+}): Company {
+  const raw = normalizeCompanyCode(c.company || c.companyId);
+  if (raw === "ABM" || raw === "AGE" || raw === "AAG+") {
+    return raw as Company;
+  }
+  if (raw) {
+    return raw as Company;
   }
   if (c.id?.includes("aag") || c.id?.includes("video-learning")) return "AAG+";
   if (c.id?.includes("cyber") || c.id?.includes("abm")) return "ABM";
@@ -88,13 +105,36 @@ export function isAdminRole(role?: string | null): boolean {
   return normalizeRole(role) === "admin";
 }
 
+export interface CompanyDocument {
+  id: string;
+  name: string;
+  shortName?: string;
+  badge?: string;
+  desc?: string;
+  logo?: string;
+  logoUrl?: string;
+  banner?: string;
+  bannerUrl?: string;
+  themeColor?: string;
+  primaryColor?: string;
+  borderActive?: string;
+  bgActive?: string;
+  usersCount?: number;
+  coursesCount?: number;
+  createdAt?: string | Date;
+  updatedAt?: string | Date;
+}
+
 export interface User {
   id: string;
   name: string;
   email: string;
-  password: string;
+  password?: string;
+  resetToken?: string | null;
+  resetTokenExpiry?: Date | string | null;
   role: Role;
   company?: Company;
+  companyId?: string;
   allowedCompanies?: Company[];
   assignedCourses?: string[];
   azureId?: string;
@@ -113,6 +153,7 @@ export interface Lesson {
   minutes: number;
   videoUrl?: string;
   videoDurationSeconds?: number;
+  thumbnail?: string;
 }
 export interface Quiz {
   question: string;
@@ -133,6 +174,7 @@ export interface Course {
   subtitle: string;
   category: string;
   company?: Company;
+  companyId?: string;
   thumbnail?: string;
   description: string;
   instructor: string;

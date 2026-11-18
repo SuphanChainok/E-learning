@@ -92,7 +92,7 @@ export async function connectToDatabase(): Promise<Db> {
         dbLastError = `[${errName}] ${errMsg}`;
 
         // Requirement 1: console.error with real underlying error details
-        console.error("❌ [MongoDB Connection Error]:", {
+        console.error("[ERROR] [MongoDB Connection Error]:", {
           name: errName,
           message: errMsg,
           code: errCode,
@@ -109,7 +109,7 @@ export async function connectToDatabase(): Promise<Db> {
           errName === "MongoServerSelectionError"
         ) {
           console.error(
-            "💡 [MongoDB Atlas Hint]: TLS alert or server selection timeout usually indicates that your CURRENT PUBLIC IP is NOT whitelisted in MongoDB Atlas Network Access.\n   👉 Go to https://cloud.mongodb.com -> Network Access -> Add IP Address (choose 'Allow Access from Anywhere' 0.0.0.0/0 for testing)."
+            "[HINT] [MongoDB Atlas Hint]: TLS alert or server selection timeout usually indicates that your CURRENT PUBLIC IP is NOT whitelisted in MongoDB Atlas Network Access.\n   -> Go to https://cloud.mongodb.com -> Network Access -> Add IP Address (choose 'Allow Access from Anywhere' 0.0.0.0/0 for testing)."
           );
         } else if (
           errMsg.includes("bad auth") ||
@@ -117,12 +117,12 @@ export async function connectToDatabase(): Promise<Db> {
           errCode === 8000
         ) {
           console.error(
-            "💡 [MongoDB Auth Hint]: Authentication failed. Please verify the database username and password in MONGODB_URI in your .env.local file."
+            "[HINT] [MongoDB Auth Hint]: Authentication failed. Please verify the database username and password in MONGODB_URI in your .env.local file."
           );
         }
 
         if (e instanceof Error && e.stack) {
-          console.error("❌ [MongoDB Stack Trace]:\n", e.stack);
+          console.error("[ERROR] [MongoDB Stack Trace]:\n", e.stack);
         }
 
         throw e;
@@ -153,7 +153,7 @@ export async function connectWithMongoose(): Promise<any> {
   } catch (e: unknown) {
     const errName = e instanceof Error ? e.name : "UnknownError";
     const errMsg = e instanceof Error ? e.message : String(e);
-    console.error("❌ [Mongoose Connection Error]:", {
+    console.error("[ERROR] [Mongoose Connection Error]:", {
       name: errName,
       message: errMsg,
       cause: (e as any)?.cause,

@@ -7,6 +7,7 @@ import {
   Leaf,
   RefreshCw,
   Sparkles,
+  CheckCircle2,
 } from "lucide-react";
 
 export interface LoginViewProps {
@@ -75,8 +76,8 @@ export default function LoginView({
           src="/images/age-showroom-login.jpg"
           alt="โชว์รูมและบรรยากาศการทำงานของ AGE Auto Gallery"
           fill
-          priority
-          sizes="50vw"
+          loading="lazy"
+          sizes="(max-width: 768px) 1vw, 50vw"
           className="login-hero-bg-img absolute inset-0 w-full h-full object-cover z-0"
         />
         <div
@@ -172,168 +173,70 @@ export default function LoginView({
               <Leaf size={14} /> AGE AUTO GALLERY · LMS
             </span>
             <h2 className="login-card-title mt-0 mb-2 text-3xl font-extrabold tracking-tight text-gray-900">
-              {adminPasswordMode
-                ? "เข้าสู่ระบบผู้ดูแลระบบ"
-                : otpStep === "email"
-                  ? "เข้าสู่ระบบด้วยอีเมลบริษัท"
-                  : "ยืนยันรหัส OTP 6 หลัก"}
+              เข้าสู่ระบบ AAG+
             </h2>
             <p className="login-card-desc mb-7 text-sm text-gray-500">
-              {adminPasswordMode
-                ? "เข้าสู่ระบบด้วยอีเมลและรหัสผ่านสำหรับผู้ดูแลระบบ (Admin)"
-                : otpStep === "email"
-                  ? "กรอกอีเมลบริษัทของคุณ (@age.co.th) เพื่อรับรหัส OTP สำหรับเข้าสู่ระบบ"
-                  : `เราได้ส่งรหัสยืนยัน 6 หลักไปยัง ${otpEmail} แล้ว`}
+              กรอกอีเมลและรหัสผ่านของคุณเพื่อเข้าสู่ระบบการเรียนรู้
             </p>
             {error && (
               <div className="error" role="alert">
                 {error}
               </div>
             )}
-            {!adminPasswordMode &&
-              otpStep === "otp" &&
-              otpInfoMessage &&
-              !error && (
-                <div className="login-otp-info mb-4 rounded-xl bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-900">
-                  ✓ {otpInfoMessage}
-                  {otpExpireCountdown > 0 && (
-                    <span className="mt-1 block text-xs text-emerald-800/80">
-                      รหัสหมดอายุใน {Math.floor(otpExpireCountdown / 60)}:
-                      {String(otpExpireCountdown % 60).padStart(2, "0")} นาที
-                    </span>
-                  )}
-                </div>
-              )}
-            {adminPasswordMode ? (
-              <form
-                key="admin-password-form"
-                onSubmit={handleAdminPasswordLogin}
-              >
-                <label className={LABEL_CLASS}>
-                  อีเมลผู้ดูแลระบบ
-                  <input
-                    name="email"
-                    type="email"
-                    placeholder="admin@aag.ac.th"
-                    required
-                    autoComplete="email"
-                    disabled={busy}
-                    className={INPUT_CLASS}
-                  />
-                </label>
-                <label className={LABEL_CLASS + " login-label-spaced mt-4"}>
-                  รหัสผ่าน
-                  <input
-                    name="password"
-                    type="password"
-                    placeholder="รหัสผ่านผู้ดูแลระบบ"
-                    required
-                    autoComplete="current-password"
-                    disabled={busy}
-                    className={INPUT_CLASS}
-                  />
-                </label>
-                <button className={BUTTON_CLASS} disabled={busy}>
-                  {busy ? "กำลังเข้าสู่ระบบ…" : "เข้าสู่ระบบผู้ดูแลระบบ"}
-                  <ArrowRight size={20} />
-                </button>
-              </form>
-            ) : otpStep === "email" ? (
-              <form key="otp-email-form" onSubmit={handleSendOtp}>
-                <label className={LABEL_CLASS}>
-                  อีเมลบริษัท
-                  <input
-                    name="email"
-                    type="email"
-                    value={otpEmail ?? ""}
-                    onChange={(e) => setOtpEmail(e.target.value)}
-                    placeholder="name@age.co.th"
-                    required
-                    autoComplete="email"
-                    disabled={busy}
-                    className={INPUT_CLASS}
-                  />
-                </label>
-                <button className={BUTTON_CLASS} disabled={busy}>
-                  {busy ? "กำลังส่งรหัส OTP…" : "ขอรับรหัส OTP"}
-                  <ArrowRight size={20} />
-                </button>
-              </form>
-            ) : (
-              <form key="otp-verify-form" onSubmit={handleVerifyOtp}>
-                <label className={LABEL_CLASS}>
-                  รหัส OTP 6 หลัก
-                  <input
-                    name="otp"
-                    type="text"
-                    inputMode="numeric"
-                    pattern="[0-9]{6}"
-                    maxLength={6}
-                    value={otpCode ?? ""}
-                    onChange={(e) =>
-                      setOtpCode(e.target.value.replace(/\D/g, "").slice(0, 6))
-                    }
-                    placeholder="000000"
-                    required
-                    autoFocus
-                    autoComplete="one-time-code"
-                    disabled={busy}
-                    className={
-                      INPUT_CLASS +
-                      " login-otp-code-input text-center text-2xl font-bold tracking-[0.5em]"
-                    }
-                  />
-                </label>
-                <button
-                  className={BUTTON_CLASS}
-                  disabled={busy || otpCode.length !== 6}
+            <form
+              key="main-password-login-form"
+              onSubmit={handleAdminPasswordLogin}
+            >
+              <label className={LABEL_CLASS}>
+                อีเมล
+                <input
+                  name="email"
+                  type="email"
+                  placeholder="name@aag.ac.th หรือ user@age.co.th"
+                  required
+                  autoComplete="email"
+                  disabled={busy}
+                  className={INPUT_CLASS}
+                />
+              </label>
+              <div className="mt-4 flex items-center justify-between">
+                <label className={LABEL_CLASS + " mb-0"}>รหัสผ่าน</label>
+                <a
+                  href="/forgot-password"
+                  className="text-xs font-semibold text-[#004b2b] hover:underline"
                 >
-                  {busy ? "กำลังตรวจสอบรหัส OTP…" : "ยืนยันรหัส OTP"}
-                  <ArrowRight size={20} />
-                </button>
-                <div className="login-otp-actions mt-4 flex flex-wrap items-center justify-between gap-2">
-                  <button
-                    type="button"
-                    className="login-link-btn inline-flex items-center gap-1.5 bg-transparent text-sm font-semibold text-[#004b2b] disabled:opacity-60"
-                    disabled={busy || otpResendCountdown > 0}
-                    onClick={() => requestOtpForEmail(otpEmail)}
-                  >
-                    <RefreshCw size={13} />
-                    {otpResendCountdown > 0
-                      ? `ส่งรหัสใหม่อีกครั้ง (${otpResendCountdown}s)`
-                      : "ส่งรหัสใหม่อีกครั้ง (Resend)"}
-                  </button>
-                  <button
-                    type="button"
-                    className="login-muted-btn bg-transparent text-sm font-semibold text-gray-500 hover:text-[#004b2b]"
-                    disabled={busy}
-                    onClick={() => {
-                      setOtpStep("email");
-                      setOtpCode("");
-                      setError("");
-                      setOtpInfoMessage("");
-                    }}
-                  >
-                    เปลี่ยนอีเมล
-                  </button>
-                </div>
-              </form>
-            )}
-            <p className="login-mode-switch mt-6 mb-0 text-center text-xs">
-              <button
-                type="button"
-                className="login-switch-btn bg-transparent text-xs font-semibold text-[#004b2b] hover:underline"
-                onClick={() => {
-                  setAdminPasswordMode(!adminPasswordMode);
-                  setError("");
-                  setOtpInfoMessage("");
-                }}
-              >
-                {adminPasswordMode
-                  ? "← กลับไปเข้าสู่ระบบด้วยรหัส OTP ทางอีเมล"
-                  : "เข้าสู่ระบบด้วยรหัสผ่าน (สำหรับผู้ดูแลระบบ)"}
+                  ลืมรหัสผ่าน?
+                </a>
+              </div>
+              <input
+                name="password"
+                type="password"
+                placeholder="กรอกรหัสผ่านของคุณ"
+                required
+                autoComplete="current-password"
+                disabled={busy}
+                className={INPUT_CLASS + " mt-1"}
+              />
+              <button className={BUTTON_CLASS} disabled={busy}>
+                {busy ? "กำลังเข้าสู่ระบบ…" : "เข้าสู่ระบบ"}
+                <ArrowRight size={20} />
               </button>
-            </p>
+            </form>
+
+            <div className="mt-6 pt-5 border-t border-gray-100 flex items-center justify-between text-xs">
+              <a
+                href="/forgot-password"
+                className="font-medium text-gray-500 hover:text-[#004b2b]"
+              >
+                มีปัญหาในการเข้าสู่ระบบ?
+              </a>
+              <a
+                href="/forgot-password"
+                className="font-bold text-[#004b2b] hover:underline"
+              >
+                รีเซ็ตรหัสผ่าน →
+              </a>
+            </div>
             {demo && (
               <div className="login-demo-box mt-5 rounded-xl border border-dashed border-gray-300 bg-gray-50 p-4 text-gray-500">
                 <b className="text-xs">

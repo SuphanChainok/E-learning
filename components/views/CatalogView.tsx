@@ -1,9 +1,30 @@
 "use client";
-import { useMemo } from "react";
-import { BookOpen, Search, Leaf, ArrowUpRight } from "lucide-react";
-import { type PublicCourse, COURSE_CATEGORIES, sortCoursesLatestFirst } from "../../lib/types";
+import { useMemo, useState } from "react";
+import {
+  BookOpen,
+  Search,
+  Leaf,
+  ArrowUpRight,
+  Compass,
+  Clock,
+  Award,
+  Layers,
+  X,
+  RotateCcw,
+  SlidersHorizontal,
+  Sparkles,
+} from "lucide-react";
+import {
+  type PublicCourse,
+  normalizeCompanyCode,
+  resolveCourseCompany,
+  sortCoursesLatestFirst,
+} from "../../lib/types";
 import { useCompany } from "../../lib/company-context";
 import CourseCard from "../CourseCard";
+
+type StatusFilter = "all" | "not_started" | "in_progress" | "completed";
+type SortOption = "latest" | "duration_asc" | "progress_desc";
 
 export interface CatalogViewProps {
   courses: PublicCourse[];
@@ -13,7 +34,7 @@ export interface CatalogViewProps {
   category: string;
   setCategory: (cat: string) => void;
   percent: (c: PublicCourse) => number;
-  openCourse: (c: PublicCourse) => void;
+  openCourse: (c: PublicCourse, lessonIndex?: number) => void;
 }
 
 export default function CatalogView({
@@ -26,88 +47,264 @@ export default function CatalogView({
   percent,
   openCourse,
 }: CatalogViewProps) {
-  const { activeCompany } = useCompany();
+  const { activeCompany, companyInfo } = useCompany();
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [sortBy, setSortBy] = useState<SortOption>("latest");
+  const [flippedCardId, setFlippedCardId] = useState<string | null>(null);
 
   // Sort courses with the latest created courses first
   const companyCourses = useMemo(() => {
-    const list = courses.filter((c) => (c.company || "AGE") === activeCompany);
+    const target = normalizeCompanyCode(activeCompany);
+    const list = courses.filter(
+      (c) => normalizeCompanyCode(resolveCourseCompany(c)) === target,
+    );
     return sortCoursesLatestFirst(list);
   }, [courses, activeCompany]);
 
   const companyFiltered = useMemo(() => {
-    const list = filtered.filter((c) => (c.company || "AGE") === activeCompany);
+    const target = normalizeCompanyCode(activeCompany);
+    const list = filtered.filter(
+      (c) => normalizeCompanyCode(resolveCourseCompany(c)) === target,
+    );
     return sortCoursesLatestFirst(list);
   }, [filtered, activeCompany]);
 
-  // Derive categories dynamically from the active company's actual courses
-  const companyCategories = [
-    "ทั้งหมด",
-    ...Array.from(
-      new Set(companyCourses.map((c) => c.category).filter(Boolean)),
-    ),
-  ];
+  // Catalog metrics for inline summary chips
+  const metrics = useMemo(() => {
+    const total = companyCourses.length;
+    const totalMinutes = companyCourses.reduce(
+      (sum, c) => sum + (Number(c.duration) || 0),
+      0,
+    );
+    const completed = companyCourses.filter((c) => percent(c) === 100).length;
+    const inProgress = companyCourses.filter((c) => {
+      const p = percent(c);
+      return p > 0 && p < 100;
+    }).length;
+    const notStarted = Math.max(0, total - completed - inProgress);
+    const completionPct = total > 0 ? Math.round((completed / total) * 100) : 0;
+
+    return {
+      total,
+      totalMinutes,
+      completed,
+      inProgress,
+      notStarted,
+      completionPct,
+    };
+  }, [companyCourses, percent]);
+
+  // Derive categories dynamically with counts from the active company's actual courses
+  const categoryItems = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const course of companyCourses) {
+      if (course.category) {
+        counts.set(course.category, (counts.get(course.category) || 0) + 1);
+      }
+    }
+    return [
+      { name: "ทั้งหมด", count: companyCourses.length },
+      ...Array.from(counts.entries()).map(([name, count]) => ({ name, count })),
+    ];
+  }, [companyCourses]);
+
+  // Apply progress status filter & sort preference cleanly on top of parent search/category filters
+  const displayCourses = useMemo(() => {
+    const byStatus = companyFiltered.filter((course) => {
+      const p = percent(course);
+      if (statusFilter === "not_started") return p === 0;
+      if (statusFilter === "in_progress") return p > 0 && p < 100;
+      if (statusFilter === "completed") return p === 100;
+      return true;
+    });
+
+    if (sortBy === "duration_asc") {
+      return [...byStatus].sort(
+        (a, b) => (Number(a.duration) || 0) - (Number(b.duration) || 0),
+      );
+    }
+    if (sortBy === "progress_desc") {
+      return [...byStatus].sort((a, b) => percent(b) - percent(a));
+    }
+    return byStatus;
+  }, [companyFiltered, percent, statusFilter, sortBy]);
+
+  const hasActiveFilters =
+    category !== "ทั้งหมด" ||
+    query.trim() !== "" ||
+    statusFilter !== "all" ||
+    sortBy !== "latest";
+
+  const resetAllFilters = () => {
+    setCategory("ทั้งหมด");
+    setQuery("");
+    setStatusFilter("all");
+    setSortBy("latest");
+  };
 
   return (
     <>
-      <div className="page-heading">
-        <div>
-          <span className="eyebrow">EXPLORE. LEARN. GROW.</span>
-          <h1>ค้นพบทักษะใหม่ที่ใช่คุณ</h1>
-          <p>เลือกเติมความรู้ให้ตรงกับเป้าหมายของคุณ</p>
-        </div>
-      </div>
       <section className="catalog-section">
-        <div className="section-heading">
-          <div>
-            <h2>
-              คอร์สเรียนทั้งหมด
-              <span className="count">{companyCourses.length}</span>
-            </h2>
+        <div className="catalog-control-dock">
+          <div className="catalog-dock-accent" aria-hidden="true" />
+          <div className="catalog-dock-glow" aria-hidden="true" />
+
+          <div className="catalog-toolbar-top">
+            <div className="catalog-toolbar-title">
+              <div className="catalog-title-icon">
+                <Layers size={21} />
+              </div>
+              <div className="catalog-title-copy">
+                <span className="catalog-dock-eyebrow">
+                  <Compass size={12} />
+                  <span>EXPLORE &amp; GROW · {companyInfo.shortName.toUpperCase()}</span>
+                </span>
+                <h2>
+                  คลังคอร์สเรียนทั้งหมด
+                  <span className="catalog-total-pill">
+                    {displayCourses.length} หลักสูตร
+                  </span>
+                </h2>
+                <p>
+                  {hasActiveFilters
+                    ? `กำลังแสดง ${displayCourses.length} จากทั้งหมด ${companyCourses.length} หลักสูตรที่ตรงกับเงื่อนไข`
+                    : "คัดสรรหลักสูตรคุณภาพตามสายงาน พร้อมแบบทดสอบรับใบประกาศนียบัตร"}
+                </p>
+              </div>
+            </div>
+
+            <div className="catalog-toolbar-right">
+              <div className="catalog-quick-stats" aria-label="สรุปภาพรวมคลังคอร์สเรียน">
+                <div className="catalog-stat-chip">
+                  <BookOpen size={13} />
+                  <span>กำลังเรียน</span>
+                  <strong>{metrics.inProgress}</strong>
+                </div>
+                <div className="catalog-stat-chip">
+                  <Clock size={13} />
+                  <span>เวลารวม</span>
+                  <strong>{metrics.totalMinutes} นาที</strong>
+                </div>
+                <div className="catalog-stat-chip highlight">
+                  <Award size={13} />
+                  <span>สำเร็จแล้ว</span>
+                  <strong>
+                    {metrics.completed}/{metrics.total} ({metrics.completionPct}%)
+                  </strong>
+                </div>
+              </div>
+
+              <div className="catalog-toolbar-actions">
+                <label className="catalog-search-box">
+                  <Search size={16} className="catalog-search-icon" />
+                  <input
+                    aria-label="ค้นหาคอร์ส"
+                    placeholder="ค้นหาชื่อคอร์ส หรือทักษะที่สนใจ…"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                  />
+                  {query.trim() !== "" && (
+                    <button
+                      type="button"
+                      className="catalog-search-clear"
+                      onClick={() => setQuery("")}
+                      aria-label="ล้างคำค้นหา"
+                    >
+                      <X size={13} />
+                    </button>
+                  )}
+                </label>
+
+                <label className="catalog-sort-box" aria-label="เรียงลำดับคอร์สเรียน">
+                  <SlidersHorizontal size={14} className="catalog-sort-icon" />
+                  <select
+                    value={sortBy}
+                    onChange={(e) => setSortBy(e.target.value as SortOption)}
+                  >
+                    <option value="latest">เรียงตาม: ล่าสุด</option>
+                    <option value="duration_asc">ระยะเวลา: สั้นไปยาว</option>
+                    <option value="progress_desc">ความคืบหน้า: สูงสุด</option>
+                  </select>
+                </label>
+              </div>
+            </div>
           </div>
-          <label className="search">
-            <Search size={17} />
-            <input
-              aria-label="ค้นหาคอร์ส"
-              placeholder="ค้นหาคอร์สเรียน…"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-          </label>
+
+          <div className="catalog-filter-row">
+            <div className="catalog-categories" role="tablist" aria-label="หมวดหมู่คอร์สเรียน">
+              {categoryItems.map((item) => (
+                <button
+                  type="button"
+                  key={item.name}
+                  className={`catalog-cat-btn ${category === item.name ? "selected" : ""}`}
+                  onClick={() => setCategory(item.name)}
+                >
+                  <span>{item.name}</span>
+                  <span className="catalog-cat-count">{item.count}</span>
+                </button>
+              ))}
+            </div>
+
+            <div className="catalog-filter-right">
+              <div className="catalog-status-group" role="group" aria-label="กรองตามสถานะการเรียน">
+                {(
+                  [
+                    { id: "all", label: "ทุกสถานะ", count: metrics.total },
+                    { id: "not_started", label: "ยังไม่เริ่ม", count: metrics.notStarted },
+                    { id: "in_progress", label: "กำลังเรียน", count: metrics.inProgress },
+                    { id: "completed", label: "เรียนจบแล้ว", count: metrics.completed },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    type="button"
+                    key={tab.id}
+                    className={`catalog-status-btn ${statusFilter === tab.id ? "selected" : ""}`}
+                    onClick={() => setStatusFilter(tab.id)}
+                  >
+                    <span>{tab.label}</span>
+                    <small>{tab.count}</small>
+                  </button>
+                ))}
+              </div>
+
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  className="catalog-reset-btn"
+                  onClick={resetAllFilters}
+                >
+                  <RotateCcw size={13} />
+                  <span>ล้างตัวกรอง</span>
+                </button>
+              )}
+            </div>
+          </div>
         </div>
-        <div className="filters">
-          {companyCategories.map((c) => (
-            <button
-              className={category === c ? "selected" : ""}
-              key={c}
-              onClick={() => setCategory(c)}
-            >
-              {c}
-            </button>
-          ))}
-        </div>
+
         <div className="course-grid">
-          {companyFiltered.map((c, index) => (
+          {displayCourses.map((c, index) => (
             <CourseCard
               key={c.id}
               course={c}
               percent={percent}
               openCourse={openCourse}
               priority={index <= 2}
+              isFlipped={flippedCardId === c.id}
+              onFlip={() => setFlippedCardId(flippedCardId === c.id ? null : c.id)}
             />
           ))}
         </div>
-        {!companyFiltered.length && (
+        {!displayCourses.length && (
           <div className="empty">
-            <BookOpen size={35} />
-            <h3>ไม่พบคอร์สที่ตรงกับการค้นหา</h3>
+            <Sparkles size={34} />
+            <h3>ไม่พบคอร์สที่ตรงกับเงื่อนไขที่เลือก</h3>
+            <p>ลองเปลี่ยนคำค้นหา หมวดหมู่ หรือสถานะการเรียนดูอีกครั้ง</p>
             <button
+              type="button"
               className="secondary"
-              onClick={() => {
-                setCategory("ทั้งหมด");
-                setQuery("");
-              }}
+              onClick={resetAllFilters}
             >
-              สำรวจคอร์สทั้งหมด
+              แสดงคอร์สทั้งหมด
             </button>
           </div>
         )}

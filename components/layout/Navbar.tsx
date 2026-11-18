@@ -14,6 +14,21 @@ import {
 } from "../../lib/types";
 import { useCompany } from "../../lib/company-context";
 import type { NavItem } from "./Sidebar";
+import NotificationMenu from "./NotificationMenu";
+
+export interface DynamicCompanyItem {
+  id: string;
+  name: string;
+  shortName?: string;
+  badge?: string;
+  desc?: string;
+  description?: string;
+  logo?: string;
+  logoUrl?: string;
+  banner?: string;
+  bannerUrl?: string;
+  themeColor?: string;
+}
 
 export interface NavbarProps {
   user: PublicUser;
@@ -24,6 +39,9 @@ export interface NavbarProps {
   setMobile: (open: boolean) => void;
   demo: boolean;
   fallback: boolean;
+  navigate?: (v: View) => void;
+  openProfileModal?: () => void;
+  isCollapsed?: boolean;
 }
 
 export default function Navbar({
@@ -35,12 +53,46 @@ export default function Navbar({
   setMobile,
   demo,
   fallback,
+  navigate,
+  openProfileModal,
+  isCollapsed,
 }: NavbarProps) {
   const roleKey = normalizeRole(user.role);
   const { activeCompany, setActiveCompany, companyInfo, companies, allowedCompanies, canSwitch } =
     useCompany();
   const [dropdownOpen, setDropdownOpen] = useState(false);
+  const [dynamicCompanies, setDynamicCompanies] = useState<DynamicCompanyItem[]>([]);
+  const [isLoadingCompanies, setIsLoadingCompanies] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
+
+  // ดึงรายชื่อบริษัททั้งหมดจาก API (MongoDB) เพื่อไม่ให้ Hardcode
+  const fetchCompanies = () => {
+    setIsLoadingCompanies(true);
+    fetch("/api/companies")
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.ok && Array.isArray(data.companies) && data.companies.length > 0) {
+          setDynamicCompanies(data.companies);
+        }
+      })
+      .catch((err) => {
+        console.warn("Failed to load companies in Navbar:", err);
+      })
+      .finally(() => {
+        setIsLoadingCompanies(false);
+      });
+  };
+
+  useEffect(() => {
+    fetchCompanies();
+  }, []);
+
+  // เมื่อผู้ใช้กดเปิด Dropdown ให้ refresh ข้อมูล เพื่อให้เห็นบริษัทที่พึ่งสร้างใหม่ทันที
+  useEffect(() => {
+    if (dropdownOpen) {
+      fetchCompanies();
+    }
+  }, [dropdownOpen]);
 
   // Close dropdown when clicking outside
   useEffect(() => {
@@ -55,8 +107,34 @@ export default function Navbar({
 
   const isAdmin = isAdminRole(user.role);
 
+  // แปลงรายการบริษัทจาก dynamicCompanies หรือ fallback ไปยัง default config
+  const companyOptions = dynamicCompanies.length > 0
+    ? dynamicCompanies.map((c) => ({
+        id: c.id,
+        name: c.name,
+        shortName: c.shortName || c.name,
+        description: c.desc || c.description || "",
+        logoUrl: c.logoUrl || c.logo || "",
+      }))
+    : companies.map((compId) => {
+        const info = COMPANIES_INFO[compId as keyof typeof COMPANIES_INFO];
+        return {
+          id: compId,
+          name: info?.fullName || compId,
+          shortName: info?.shortName || compId,
+          description: info?.description || "",
+          logoUrl: info?.logoPath || "/images/logos/age-logo.png",
+        };
+      });
+
   return (
-    <header className="topbar fixed top-0 left-0 w-full md:left-64 md:w-[calc(100%-16rem)] z-50 bg-white/80 backdrop-blur-md border-b border-gray-100">
+    <header
+      className={`topbar fixed top-0 left-0 w-full z-50 bg-white/80 backdrop-blur-md border-b border-gray-100 transition-all duration-300 ease-in-out ${
+        isCollapsed
+          ? "collapsed md:left-20 md:w-[calc(100%-5rem)]"
+          : "md:left-64 md:w-[calc(100%-16rem)]"
+      }`}
+    >
       <div className="navbar-left flex items-center gap-2 min-w-0">
         <button
           className="mobile-menu icon-button flex-shrink-0"
@@ -77,6 +155,9 @@ export default function Navbar({
             {fallback ? "TEMP DEMO" : "DEMO"}
           </span>
         )}
+
+        {/* ระบบการแจ้งเตือน (Notification Dropdown) */}
+        <NotificationMenu />
 
         {/* Company Switcher Dropdown with Gear Icon (ฟันเฟือง) */}
         <div className="company-switcher-container" ref={dropdownRef}>
@@ -116,42 +197,56 @@ export default function Navbar({
                 )}
               </div>
               <div className="company-dropdown-list p-1.5 space-y-1">
-                {companies.map((comp) => {
-                  const info = COMPANIES_INFO[comp];
-                  const isSelected = activeCompany === comp;
-                  const isAllowed = isAdmin || allowedCompanies.includes(comp);
+                {companyOptions.map((comp) => {
+                  const isSelected = activeCompany === comp.id;
+                  const isAllowed = isAdmin || allowedCompanies.includes(comp.id);
 
                   return (
                     <button
-                      key={comp}
+                      key={comp.id}
                       type="button"
                       role="menuitem"
                       disabled={!isAllowed}
-                      className={`company-dropdown-item w-full flex items-center gap-3 p-2.5 rounded-xl transition text-left ${isSelected ? "selected bg-emerald-50/60" : "hover:bg-slate-50"
-                        } ${!isAllowed ? "disabled opacity-50 cursor-not-allowed" : "cursor-pointer"}`}
+                      className={`company-dropdown-item w-full flex items-center gap-3 p-2.5 rounded-xl transition text-left ${
+                        isSelected ? "selected bg-emerald-50/60" : "hover:bg-slate-50"
+                      } ${!isAllowed ? "disabled opacity-50 cursor-not-allowed" : "cursor-pointer"}`}
                       onClick={() => {
                         if (isAllowed) {
-                          setActiveCompany(comp);
+                          setActiveCompany(comp.id);
                           setDropdownOpen(false);
                         }
                       }}
-                      title={!isAllowed ? "เฉพาะผู้ดูแลระบบหรือพนักงานสังกัดนี้" : info.fullName}
+                      title={!isAllowed ? "เฉพาะผู้ดูแลระบบหรือพนักงานสังกัดนี้" : comp.name}
                     >
                       <div className="w-10 h-10 rounded-lg bg-white border border-slate-200/90 p-1 flex items-center justify-center flex-shrink-0 shadow-xs">
-                        <Image
-                          src={info.logoPath}
-                          alt={info.name}
-                          width={34}
-                          height={34}
-                          className="w-full h-full object-contain"
-                        />
+                        {comp.logoUrl ? (
+                          comp.logoUrl.startsWith("data:") ? (
+                            <img
+                              src={comp.logoUrl}
+                              alt={comp.name}
+                              className="w-full h-full object-contain"
+                            />
+                          ) : (
+                            <Image
+                              src={comp.logoUrl}
+                              alt={comp.name}
+                              width={34}
+                              height={34}
+                              className="w-full h-full object-contain"
+                            />
+                          )
+                        ) : (
+                          <span className="font-extrabold text-xs text-slate-700">
+                            {comp.id.slice(0, 3)}
+                          </span>
+                        )}
                       </div>
                       <div className="company-item-info min-w-0 flex-1">
                         <span className="company-item-name font-bold text-slate-900 text-sm truncate block">
-                          {info.shortName || info.name}
+                          {comp.shortName || comp.name}
                         </span>
                         <small className="company-item-desc text-slate-500 text-xs line-clamp-2 block mt-0.5">
-                          {info.description}
+                          {comp.description}
                         </small>
                       </div>
                       {isSelected ? (
@@ -170,9 +265,22 @@ export default function Navbar({
         <span className={"topbar-role-badge hidden sm:inline-flex " + roleKey}>
           {getRoleLabel(user.role)}
         </span>
-        <span className={"avatar small flex-shrink-0 role-" + roleKey}>
+        <button
+          type="button"
+          onClick={() => {
+            if (openProfileModal) {
+              openProfileModal();
+            } else if (navigate) {
+              navigate("profile");
+            } else {
+              window.location.href = "/profile";
+            }
+          }}
+          title="ดูโปรไฟล์และตั้งค่าบัญชี"
+          className={"avatar small flex-shrink-0 role-" + roleKey + " hover:opacity-90 hover:scale-105 transition-transform flex items-center justify-center text-decoration-none cursor-pointer border-0 p-0"}
+        >
           {user.name.charAt(0).toUpperCase()}
-        </span>
+        </button>
       </div>
     </header>
   );

@@ -13,6 +13,7 @@ import {
   type Role,
   type Company,
   normalizeRole,
+  normalizeCompanyCode,
   resolveCourseCompany,
   DEFAULT_BUILTIN_COURSE_IDS,
   getCourseSortTime,
@@ -62,7 +63,7 @@ export async function database() {
     throw e;
   }
 }
-function memory(): DemoStore {
+export function memory(): DemoStore {
   if (!globals.aagDemo) {
     const envAdminEmail = (process.env.ADMIN_EMAIL || "").trim().toLowerCase();
     const envAdminPass = process.env.ADMIN_PASSWORD || "admin123456";
@@ -105,16 +106,122 @@ function memory(): DemoStore {
   return globals.aagDemo;
 }
 
+const AGE_COURSE_COVERS = [
+  "/images/courses/age-real-1.jpg",
+  "/images/courses/age-real-2.jpg",
+  "/images/courses/age-real-3.jpg",
+  "/images/courses/age-real-4.jpg",
+  "/images/courses/age-real-5.jpg",
+  "/images/courses/age-real-6.jpg",
+  "/images/courses/age-real-7.jpg",
+  "/images/courses/age-real-8.jpg",
+] as const;
+
+const ABM_COURSE_COVERS = [
+  "/images/courses/abm-real-1.jpg",
+  "/images/courses/abm-real-2.jpg",
+  "/images/courses/abm-real-3.jpg",
+  "/images/courses/abm-real-4.jpg",
+  "/images/courses/abm-real-5.jpg",
+  "/images/courses/abm-real-6.jpg",
+] as const;
+
+const AAG_COURSE_COVERS = [
+  "/images/courses/aag-real-1.jpg",
+  "/images/courses/aag-real-2.jpg",
+] as const;
+
+const LEGACY_OR_DEFAULT_THUMBS = new Set([
+  "",
+  "/images/courses/fallback-age.jpg",
+  "/images/courses/fallback-aag.jpg",
+  "/images/courses/fallback-abm.jpg",
+  "/images/courses/aag-zeekr.jpg",
+  "/images/courses/aag-sales.jpg",
+  "/images/courses/aag-ev-battery.jpg",
+  "/images/courses/abm-biomass.jpg",
+  "/images/courses/abm-qc.jpg",
+  "/images/courses/age-safety.jpg",
+  "/images/courses/age-logistics.jpg",
+  "/images/courses/age-yard.jpg",
+  "/images/courses/age-port.jpg",
+  "/images/courses/age-marine.jpg",
+  "/images/age-showroom-feature.jpg",
+  "/images/age-showroom-login.jpg",
+  "/images/age-team-banner.jpg",
+  "/images/age-course-cover-default.jpg",
+]);
+
+function normalizeCompanyCourseCover(
+  course: Course,
+  counters: { AGE: number; ABM: number; "AAG+": number },
+): Course {
+  const company = resolveCourseCompany(course);
+  const thumb = (course.thumbnail || "").trim();
+
+  if (company === "AGE") {
+    const idx = counters.AGE++;
+    const shouldAssignAgePhoto =
+      !thumb ||
+      LEGACY_OR_DEFAULT_THUMBS.has(thumb) ||
+      !AGE_COURSE_COVERS.includes(thumb as (typeof AGE_COURSE_COVERS)[number]);
+
+    return {
+      ...course,
+      company,
+      thumbnail: shouldAssignAgePhoto
+        ? AGE_COURSE_COVERS[idx % AGE_COURSE_COVERS.length]
+        : thumb,
+    };
+  }
+
+  if (company === "ABM") {
+    const idx = counters.ABM++;
+    const shouldAssignAbmPhoto =
+      !thumb ||
+      LEGACY_OR_DEFAULT_THUMBS.has(thumb) ||
+      !ABM_COURSE_COVERS.includes(thumb as (typeof ABM_COURSE_COVERS)[number]);
+
+    return {
+      ...course,
+      company,
+      thumbnail: shouldAssignAbmPhoto
+        ? ABM_COURSE_COVERS[idx % ABM_COURSE_COVERS.length]
+        : thumb,
+    };
+  }
+
+  if (company === "AAG+") {
+    const idx = counters["AAG+"]++;
+    const shouldAssignAagPhoto =
+      !thumb ||
+      LEGACY_OR_DEFAULT_THUMBS.has(thumb) ||
+      !AAG_COURSE_COVERS.includes(thumb as (typeof AAG_COURSE_COVERS)[number]);
+
+    return {
+      ...course,
+      company,
+      thumbnail: shouldAssignAagPhoto
+        ? AAG_COURSE_COVERS[idx % AAG_COURSE_COVERS.length]
+        : thumb,
+    };
+  }
+
+  return { ...course, company };
+}
+
 export async function allCourses(filter?: { company?: string }): Promise<Course[]> {
+  const targetComp = filter?.company ? normalizeCompanyCode(filter.company) : undefined;
+
   const mapAndFilter = (list: Course[]) => {
-    const resolved = list.map((c) => ({
-      ...c,
-      company: resolveCourseCompany(c),
-    }));
-    const filtered = filter?.company
-      ? resolved.filter((c) => c.company === filter.company)
-      : resolved;
-    return sortCoursesLatestFirst(filtered);
+    const sorted = sortCoursesLatestFirst(
+      list.map((c) => ({ ...c, company: resolveCourseCompany(c) })),
+    );
+    const counters = { AGE: 0, ABM: 0, "AAG+": 0 };
+    const normalized = sorted.map((c) => normalizeCompanyCourseCover(c, counters));
+    return targetComp
+      ? normalized.filter((c) => normalizeCompanyCode(c.company) === targetComp)
+      : normalized;
   };
 
   if (demo) return mapAndFilter(memory().courses);
@@ -123,7 +230,8 @@ export async function allCourses(filter?: { company?: string }): Promise<Course[
     const collection = (await database()).collection<Course>("courses");
     courseInitialization ??= (async () => {
       await collection.createIndex({ id: 1 }, { unique: true });
-      if ((await collection.countDocuments()) === 0) {
+      const totalCount = await collection.countDocuments();
+      if (totalCount === 0) {
         for (const course of courses) {
           try {
             await collection.updateOne(
@@ -140,6 +248,26 @@ export async function allCourses(filter?: { company?: string }): Promise<Course[
               throw error;
           }
         }
+      } else {
+        // ตรวจสอบว่ามีหลักสูตรของบริษัท AAG+ ในฐานข้อมูลหรือไม่ หากไม่มีให้เพิ่มหลักสูตรตั้งต้นของ AAG+
+        const existingDocs = await collection
+          .find({}, { projection: { id: 1, company: 1, companyId: 1 } })
+          .toArray();
+        const hasAagCourses = existingDocs.some(
+          (doc) => resolveCourseCompany(doc) === "AAG+",
+        );
+        if (!hasAagCourses) {
+          const aagDefaults = courses.filter(
+            (c) => resolveCourseCompany(c) === "AAG+",
+          );
+          for (const course of aagDefaults) {
+            await collection.updateOne(
+              { id: course.id },
+              { $setOnInsert: { ...course, company: "AAG+" } },
+              { upsert: true },
+            );
+          }
+        }
       }
     })().catch((error: unknown) => {
       courseInitialization = undefined;
@@ -147,24 +275,8 @@ export async function allCourses(filter?: { company?: string }): Promise<Course[
     });
     await courseInitialization;
 
-    const targetComp = filter?.company as Company | undefined;
-    const mongoQuery: Filter<Course> = targetComp
-      ? targetComp === "AGE"
-        ? {
-          $or: [
-            { company: "AGE" },
-            { company: { $exists: false } },
-          ],
-        }
-        : { company: targetComp }
-      : {};
-
-    const docs = await collection.find(mongoQuery, { projection: { _id: 0 } }).toArray();
-    const resolved = docs.map((c) => ({
-      ...c,
-      company: resolveCourseCompany(c),
-    }));
-    return sortCoursesLatestFirst(resolved);
+    const docs = await collection.find({}, { projection: { _id: 0 } }).toArray();
+    return mapAndFilter(docs);
   } catch (error) {
     if (activateDemoFallback(error)) return mapAndFilter(memory().courses);
     throw error;
@@ -332,6 +444,135 @@ export async function createAndSaveOtp(
       store.otps = (store.otps ?? []).filter((item) => item.email !== email);
       store.otps.push({ email, otp, expiresAt, createdAt });
       return { otp, expiresAt, createdAt };
+    }
+    throw error;
+  }
+}
+
+export async function createPasswordResetToken(
+  emailInput: string,
+): Promise<{ token: string; expiresAt: Date; user: User } | null> {
+  const email = emailInput.trim().toLowerCase();
+  const user = await userBy("email", email);
+  if (!user) return null;
+
+  const crypto = await import("node:crypto");
+  const token = crypto.randomBytes(32).toString("hex");
+  const expiresAt = new Date(Date.now() + 60 * 60 * 1000); // 1 ชั่วโมง
+
+  if (demo) {
+    const store = memory();
+    const u = store.users.find(
+      (item) => item.email.toLowerCase() === email || item.id === user.id,
+    );
+    if (u) {
+      u.resetToken = token;
+      u.resetTokenExpiry = expiresAt;
+    }
+    return { token, expiresAt, user };
+  }
+
+  try {
+    const db = await database();
+    await db.collection("users").updateOne(
+      { email },
+      { $set: { resetToken: token, resetTokenExpiry: expiresAt, updatedAt: new Date() } },
+    );
+    return { token, expiresAt, user };
+  } catch (error) {
+    if (activateDemoFallback(error)) {
+      const store = memory();
+      const u = store.users.find(
+        (item) => item.email.toLowerCase() === email || item.id === user.id,
+      );
+      if (u) {
+        u.resetToken = token;
+        u.resetTokenExpiry = expiresAt;
+      }
+      return { token, expiresAt, user };
+    }
+    throw error;
+  }
+}
+
+export async function resetUserPasswordWithToken(
+  token: string,
+  newPasswordPlain: string,
+): Promise<{ ok: boolean; error?: string }> {
+  if (!token || !newPasswordPlain) {
+    return { ok: false, error: "ข้อมูลไม่ครบถ้วน" };
+  }
+  if (newPasswordPlain.length < 6) {
+    return { ok: false, error: "รหัสผ่านต้องมีความยาวอย่างน้อย 6 ตัวอักษร" };
+  }
+
+  const now = new Date();
+  const bcrypt = await import("bcryptjs");
+  const hashedPassword = await bcrypt.hash(newPasswordPlain, 10);
+
+  if (demo) {
+    const store = memory();
+    const u = store.users.find(
+      (item) =>
+        item.resetToken === token &&
+        item.resetTokenExpiry &&
+        new Date(item.resetTokenExpiry).getTime() > now.getTime(),
+    );
+    if (!u) {
+      return {
+        ok: false,
+        error: "ลิงก์รีเซ็ตรหัสผ่านไม่ถูกต้อง หรือหมดอายุแล้ว กรุณาส่งคำขอใหม่อีกครั้ง",
+      };
+    }
+    u.password = hashedPassword;
+    u.resetToken = null;
+    u.resetTokenExpiry = null;
+    return { ok: true };
+  }
+
+  try {
+    const db = await database();
+    const user = await db.collection("users").findOne({
+      resetToken: token,
+      resetTokenExpiry: { $gt: now },
+    });
+    if (!user) {
+      return {
+        ok: false,
+        error: "ลิงก์รีเซ็ตรหัสผ่านไม่ถูกต้อง หรือหมดอายุแล้ว กรุณาส่งคำขอใหม่อีกครั้ง",
+      };
+    }
+    await db.collection("users").updateOne(
+      { _id: user._id },
+      {
+        $set: {
+          password: hashedPassword,
+          resetToken: null,
+          resetTokenExpiry: null,
+          updatedAt: new Date(),
+        },
+      },
+    );
+    return { ok: true };
+  } catch (error) {
+    if (activateDemoFallback(error)) {
+      const store = memory();
+      const u = store.users.find(
+        (item) =>
+          item.resetToken === token &&
+          item.resetTokenExpiry &&
+          new Date(item.resetTokenExpiry).getTime() > now.getTime(),
+      );
+      if (!u) {
+        return {
+          ok: false,
+          error: "ลิงก์รีเซ็ตรหัสผ่านไม่ถูกต้อง หรือหมดอายุแล้ว กรุณาส่งคำขอใหม่อีกครั้ง",
+        };
+      }
+      u.password = hashedPassword;
+      u.resetToken = null;
+      u.resetTokenExpiry = null;
+      return { ok: true };
     }
     throw error;
   }

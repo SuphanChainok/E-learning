@@ -24,6 +24,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Sparkles,
+  CheckCircle2,
 } from "lucide-react";
 import {
   type PublicUser,
@@ -470,9 +471,13 @@ export default function AdminView({
               color: "#1e4c19",
               fontSize: "13px",
               fontWeight: 500,
+              display: "flex",
+              alignItems: "center",
+              gap: "8px",
             }}
           >
-            ✓ {syncStatus}
+            <CheckCircle2 size={16} />
+            <span>{syncStatus}</span>
           </p>
         )}
 

@@ -1,0 +1,405 @@
+import { NextResponse, type NextRequest } from "next/server";
+import { readSessionPayload } from "../../../lib/security.ts";
+import { database, memory, demo } from "../../../lib/store.ts";
+import {
+  isAdminRole,
+  normalizeCompanyCode,
+  resolveCourseCompany,
+} from "../../../lib/types.ts";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+export interface CompanyData {
+  id: string;
+  name: string;
+  shortName: string;
+  badge: string;
+  desc: string;
+  logo: string;
+  banner: string;
+  borderActive?: string;
+  bgActive?: string;
+  themeColor?: string;
+  primaryColor?: string;
+  createdAt?: string;
+}
+
+const DEFAULT_COMPANIES: CompanyData[] = [
+  {
+    id: "AGE",
+    name: "AGE Group",
+    shortName: "AGE Group",
+    badge: "AGE",
+    desc: "เอเชีย กรีน เอนเนอจี (พลังงานสะอาด โลจิสติกส์ และการบริหารท่าเรือครบวงจร)",
+    logo: "/images/logos/age-logo.png",
+    banner: "/images/banners/age-real-banner.jpg",
+    borderActive: "border-emerald-600 ring-2 ring-emerald-600/30",
+    bgActive: "bg-emerald-50/40",
+    themeColor: "emerald",
+    primaryColor: "#005B36",
+  },
+  {
+    id: "AAG+",
+    name: "AAG+ Auto Gallery",
+    shortName: "AAG+ Auto Gallery",
+    badge: "AAG+",
+    desc: "ศูนย์บริการและโชว์รูมมาตรฐานยานยนต์ไฟฟ้า นวัตกรรม EV และบริการหลังการขายพรีเมียม",
+    logo: "/images/logos/aag-logo.png",
+    banner: "/images/banners/aag-real-banner.jpg",
+    borderActive: "border-amber-600 ring-2 ring-amber-600/30",
+    bgActive: "bg-amber-50/40",
+    themeColor: "amber",
+    primaryColor: "#D97706",
+  },
+  {
+    id: "ABM",
+    name: "Asia Biomass (ABM)",
+    shortName: "Asia Biomass",
+    badge: "ABM",
+    desc: "ผู้นำด้านการจัดหาและแปรรูปเชื้อเพลิงชีวมวลยั่งยืน เพื่ออุตสาหกรรมสีเขียว",
+    logo: "/images/logos/abm-logo.png",
+    banner: "/images/banners/abm-real-banner.jpg",
+    borderActive: "border-teal-600 ring-2 ring-teal-600/30",
+    bgActive: "bg-teal-50/40",
+    themeColor: "teal",
+    primaryColor: "#0284C7",
+  },
+];
+
+// In-memory fallback cache
+const globals = globalThis as unknown as { aagCompanies?: CompanyData[] };
+if (!globals.aagCompanies) {
+  globals.aagCompanies = [...DEFAULT_COMPANIES];
+}
+
+// Helper: ดึงจำนวน Users และ Courses ของแต่ละบริษัท
+async function getCompanyCounts() {
+  let userCompanies: string[] = [];
+  let courseCompanies: string[] = [];
+
+  if (!demo) {
+    try {
+      const db = await database();
+      const [uDocs, cDocs] = await Promise.all([
+        db.collection("users").find({}, { projection: { company: 1, companyId: 1 } }).toArray(),
+        db.collection("courses").find({}, { projection: { id: 1, company: 1, companyId: 1 } }).toArray(),
+      ]);
+      userCompanies = uDocs.map((u: any) =>
+        normalizeCompanyCode(u.companyId || u.company || ""),
+      );
+      courseCompanies = cDocs.map((c: any) =>
+        normalizeCompanyCode(resolveCourseCompany(c)),
+      );
+    } catch {
+      // fallback
+    }
+  }
+
+  if (userCompanies.length === 0 && courseCompanies.length === 0) {
+    const mem = memory();
+    userCompanies = mem.users.map((u) =>
+      normalizeCompanyCode(u.companyId || u.company || ""),
+    );
+    courseCompanies = mem.courses.map((c) =>
+      normalizeCompanyCode(resolveCourseCompany(c)),
+    );
+  }
+
+  return { userCompanies, courseCompanies };
+}
+
+// GET: ดึงรายการบริษัททั้งหมด
+export async function GET() {
+  try {
+    let customCompanies: CompanyData[] = [];
+    if (!demo) {
+      try {
+        const db = await database();
+        const docs = await db.collection("companies").find({}).toArray();
+        customCompanies = docs.map((doc: any) => ({
+          id: doc.id,
+          name: doc.name,
+          shortName: doc.shortName || doc.name,
+          badge: doc.badge || doc.id,
+          desc: doc.desc || "",
+          logo: doc.logo || doc.logoUrl || "",
+          logoUrl: doc.logoUrl || doc.logo || "",
+          banner: doc.banner || doc.bannerUrl || "",
+          bannerUrl: doc.bannerUrl || doc.banner || "",
+          borderActive: doc.borderActive || "border-emerald-600 ring-2 ring-emerald-600/30",
+          bgActive: doc.bgActive || "bg-emerald-50/40",
+          themeColor: doc.themeColor || "emerald",
+          primaryColor: doc.primaryColor || "#005B36",
+          createdAt: doc.createdAt || new Date().toISOString(),
+        }));
+      } catch {
+        // Fallback to globals
+      }
+    }
+
+    // รวม default กับ custom
+    const existingIds = new Set(DEFAULT_COMPANIES.map((c) => c.id));
+    const memoryCustom = (globals.aagCompanies || []).filter((c) => !existingIds.has(c.id));
+    const all = [...DEFAULT_COMPANIES];
+
+    for (const c of [...customCompanies, ...memoryCustom]) {
+      if (!all.some((item) => item.id === c.id)) {
+        all.push(c);
+      }
+    }
+
+    // เติม Users Count และ Courses Count
+    const { userCompanies, courseCompanies } = await getCompanyCounts();
+    const enriched = all.map((c) => {
+      const targetId = normalizeCompanyCode(c.id);
+      return {
+        ...c,
+        logoUrl: c.logo || (c as any).logoUrl || "",
+        bannerUrl: c.banner || (c as any).bannerUrl || "",
+        usersCount: userCompanies.filter((cid) => cid === targetId).length,
+        coursesCount: courseCompanies.filter((cid) => cid === targetId).length,
+      };
+    });
+
+    return NextResponse.json({ ok: true, companies: enriched });
+  } catch (err: unknown) {
+    return NextResponse.json(
+      { ok: true, companies: globals.aagCompanies || DEFAULT_COMPANIES },
+      { status: 200 },
+    );
+  }
+}
+
+// POST: Admin สร้างบริษัทใหม่
+export async function POST(req: NextRequest) {
+  try {
+    const sessionCookie = req.cookies.get("aag_session")?.value;
+    if (!sessionCookie) {
+      return NextResponse.json({ error: "กรุณาเข้าสู่ระบบก่อน" }, { status: 401 });
+    }
+
+    const session = readSessionPayload(sessionCookie);
+    if (!session?.id) {
+      return NextResponse.json({ error: "เซสชันไม่ถูกต้อง" }, { status: 401 });
+    }
+
+    // ตรวจสอบสิทธิ์ผู้ดูแลระบบ (Admin)
+    if (!isAdminRole(session.role)) {
+      return NextResponse.json({ error: "เฉพาะผู้ดูแลระบบ (Admin) เท่านั้นที่สามารถสร้างบริษัทได้" }, { status: 403 });
+    }
+
+    const body = await req.json();
+    const rawId = (body.id || "").trim().toUpperCase();
+    const name = (body.name || "").trim();
+    const desc = (body.desc || "").trim();
+    const shortName = (body.shortName || name).trim();
+    const logo = typeof body.logo === "string" ? body.logo.trim() : "";
+    const banner = typeof body.banner === "string" ? body.banner.trim() : "";
+    const themeColor = body.themeColor || "emerald";
+
+    if (!rawId) {
+      return NextResponse.json({ error: "กรุณาระบุรหัสย่อบริษัท (Company Code)" }, { status: 400 });
+    }
+    if (!name) {
+      return NextResponse.json({ error: "กรุณาระบุชื่อบริษัท" }, { status: 400 });
+    }
+
+    const borderActiveMap: Record<string, string> = {
+      emerald: "border-emerald-600 ring-2 ring-emerald-600/30",
+      amber: "border-amber-600 ring-2 ring-amber-600/30",
+      teal: "border-teal-600 ring-2 ring-teal-600/30",
+      blue: "border-sky-600 ring-2 ring-sky-600/30",
+      purple: "border-purple-600 ring-2 ring-purple-600/30",
+    };
+
+    const bgActiveMap: Record<string, string> = {
+      emerald: "bg-emerald-50/40",
+      amber: "bg-amber-50/40",
+      teal: "bg-teal-50/40",
+      blue: "bg-sky-50/40",
+      purple: "bg-purple-50/40",
+    };
+
+    const newCompany: CompanyData = {
+      id: rawId,
+      name,
+      shortName,
+      badge: rawId,
+      desc: desc || `บริษัทในเครือ ${shortName}`,
+      logo,
+      banner,
+      borderActive: borderActiveMap[themeColor] || borderActiveMap.emerald,
+      bgActive: bgActiveMap[themeColor] || bgActiveMap.emerald,
+      themeColor,
+      primaryColor: themeColor === "amber" ? "#D97706" : themeColor === "blue" ? "#0284C7" : themeColor === "purple" ? "#7C3AED" : "#005B36",
+      createdAt: new Date().toISOString(),
+    };
+
+    // บันทึกลง Memory
+    if (!globals.aagCompanies) {
+      globals.aagCompanies = [...DEFAULT_COMPANIES];
+    }
+    const idx = globals.aagCompanies.findIndex((c) => c.id === rawId);
+    if (idx >= 0) {
+      globals.aagCompanies[idx] = newCompany;
+    } else {
+      globals.aagCompanies.push(newCompany);
+    }
+
+    // บันทึกลง MongoDB ถ้าต่อฐานข้อมูลได้
+    if (!demo) {
+      try {
+        const db = await database();
+        await db.collection("companies").updateOne(
+          { id: rawId },
+          { $set: newCompany },
+          { upsert: true },
+        );
+      } catch (err) {
+        console.warn("MongoDB insert company fallback:", err);
+      }
+    }
+
+    return NextResponse.json({ ok: true, company: newCompany });
+  } catch (err: unknown) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "เกิดข้อผิดพลาดในการสร้างบริษัท" },
+      { status: 500 },
+    );
+  }
+}
+
+// PUT: Admin แก้ไขข้อมูลบริษัท
+export async function PUT(req: NextRequest) {
+  try {
+    const sessionCookie = req.cookies.get("aag_session")?.value;
+    if (!sessionCookie) {
+      return NextResponse.json({ error: "กรุณาเข้าสู่ระบบก่อน" }, { status: 401 });
+    }
+
+    const session = readSessionPayload(sessionCookie);
+    if (!session?.id || !isAdminRole(session.role)) {
+      return NextResponse.json({ error: "เฉพาะผู้ดูแลระบบ (Admin) เท่านั้นที่แก้ไขบริษัทได้" }, { status: 403 });
+    }
+
+    const body = await req.json();
+    const id = (body.id || "").trim().toUpperCase();
+    const name = (body.name || "").trim();
+    const desc = (body.desc || "").trim();
+    const shortName = (body.shortName || name).trim();
+    const logo = typeof body.logo === "string" ? body.logo.trim() : "";
+    const banner = typeof body.banner === "string" ? body.banner.trim() : "";
+    const themeColor = body.themeColor || "emerald";
+
+    if (!id || !name) {
+      return NextResponse.json({ error: "กรุณาระบุรหัสและชื่อบริษัท" }, { status: 400 });
+    }
+
+    const borderActiveMap: Record<string, string> = {
+      emerald: "border-emerald-600 ring-2 ring-emerald-600/30",
+      amber: "border-amber-600 ring-2 ring-amber-600/30",
+      teal: "border-teal-600 ring-2 ring-teal-600/30",
+      blue: "border-sky-600 ring-2 ring-sky-600/30",
+      purple: "border-purple-600 ring-2 ring-purple-600/30",
+    };
+
+    const bgActiveMap: Record<string, string> = {
+      emerald: "bg-emerald-50/40",
+      amber: "bg-amber-50/40",
+      teal: "bg-teal-50/40",
+      blue: "bg-sky-50/40",
+      purple: "bg-purple-50/40",
+    };
+
+    const updatedData: Partial<CompanyData> = {
+      name,
+      shortName,
+      desc,
+      logo,
+      banner,
+      borderActive: borderActiveMap[themeColor] || borderActiveMap.emerald,
+      bgActive: bgActiveMap[themeColor] || bgActiveMap.emerald,
+      themeColor,
+      primaryColor: themeColor === "amber" ? "#D97706" : themeColor === "blue" ? "#0284C7" : themeColor === "purple" ? "#7C3AED" : "#005B36",
+    };
+
+    // อัปเดต Memory
+    if (globals.aagCompanies) {
+      const idx = globals.aagCompanies.findIndex((c) => c.id === id);
+      if (idx >= 0) {
+        globals.aagCompanies[idx] = { ...globals.aagCompanies[idx], ...updatedData };
+      }
+    }
+
+    // อัปเดต MongoDB
+    if (!demo) {
+      try {
+        const db = await database();
+        await db.collection("companies").updateOne(
+          { id },
+          { $set: updatedData },
+          { upsert: true },
+        );
+      } catch (err) {
+        console.warn("MongoDB update company fallback:", err);
+      }
+    }
+
+    return NextResponse.json({ ok: true });
+  } catch (err: unknown) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "เกิดข้อผิดพลาดในการแก้ไขข้อมูลบริษัท" },
+      { status: 500 },
+    );
+  }
+}
+
+// DELETE: Admin ลบบริษัท
+export async function DELETE(req: NextRequest) {
+  try {
+    const sessionCookie = req.cookies.get("aag_session")?.value;
+    if (!sessionCookie) {
+      return NextResponse.json({ error: "กรุณาเข้าสู่ระบบก่อน" }, { status: 401 });
+    }
+
+    const session = readSessionPayload(sessionCookie);
+    if (!session?.id || !isAdminRole(session.role)) {
+      return NextResponse.json({ error: "เฉพาะผู้ดูแลระบบ (Admin) เท่านั้นที่ลบบริษัทได้" }, { status: 403 });
+    }
+
+    const { searchParams } = new URL(req.url);
+    const id = (searchParams.get("id") || "").trim().toUpperCase();
+
+    if (!id) {
+      return NextResponse.json({ error: "กรุณาระบุรหัสบริษัทที่ต้องการลบ" }, { status: 400 });
+    }
+
+    // ห้ามลบบริษัทตั้งต้นของระบบ
+    if (["AGE", "ABM", "AAG+"].includes(id)) {
+      return NextResponse.json({ error: "ไม่สามารถลบบริษัทหลักของระบบได้" }, { status: 400 });
+    }
+
+    // ลบจาก Memory
+    if (globals.aagCompanies) {
+      globals.aagCompanies = globals.aagCompanies.filter((c) => c.id !== id);
+    }
+
+    // ลบจาก MongoDB
+    if (!demo) {
+      try {
+        const db = await database();
+        await db.collection("companies").deleteOne({ id });
+      } catch (err) {
+        console.warn("MongoDB delete company fallback:", err);
+      }
+    }
+
+    return NextResponse.json({ ok: true, deletedId: id });
+  } catch (err: unknown) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "เกิดข้อผิดพลาดในการลบบริษัท" },
+      { status: 500 },
+    );
+  }
+}

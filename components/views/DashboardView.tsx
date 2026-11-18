@@ -7,10 +7,13 @@ import {
   ArrowRight,
   Play,
   Check,
+  CheckCircle2,
   Clock,
   Sparkles,
   Leaf,
   Award,
+  TrendingUp,
+  Flame,
 } from "lucide-react";
 import {
   type PublicUser,
@@ -18,10 +21,12 @@ import {
   type View,
   type Company,
   COURSE_CATEGORIES,
+  normalizeCompanyCode,
+  resolveCourseCompany,
   sortCoursesLatestFirst,
 } from "../../lib/types";
 import { useCompany } from "../../lib/company-context";
-import CourseCard from "../CourseCard";
+import CourseCard, { getCourseCoverImage } from "../CourseCard";
 
 interface HeroSlide {
   image: string;
@@ -31,60 +36,72 @@ interface HeroSlide {
 const COMPANY_SLIDES: Record<Company, HeroSlide[]> = {
   AGE: [
     {
-      image: "/images/banners/age-banner.jpg",
-      alt: "ภาพบรรยากาศการเรียนรู้และการพัฒนาบุคลากร AGE Group",
+      image: "/images/banners/age-real-banner.jpg",
+      alt: "ภาพมุมสูงศูนย์กระจายสินค้า คลังสินค้าพลังงานแสงอาทิตย์ และลานกองถ่านหิน AGE Group",
     },
     {
-      image: "/images/age-team-banner.jpg",
-      alt: "ภาพทีมงานและการเติบโตขององค์กร AGE Group",
+      image: "/images/courses/age-real-2.jpg",
+      alt: "ภาพท่าเรือและการขนถ่ายสินค้าลงเรือลำเลียง AGE Group",
     },
     {
-      image: "/images/age-showroom-feature.jpg",
-      alt: "ภาพสำนักงานและโชว์รูมทันสมัย AGE Group",
+      image: "/images/courses/age-real-3.jpg",
+      alt: "ภาพโรงคัดแยกและระบบสายพานลำเลียงถ่านหินมาตรฐานสูง AGE Group",
     },
     {
-      image: "/images/courses/age-safety.jpg",
-      alt: "ภาพมาตรฐานความปลอดภัยในการปฏิบัติงาน AGE Group",
+      image: "/images/courses/age-real-4.jpg",
+      alt: "ภาพทีมงานและกองรถบรรทุกขนส่งโลจิสติกส์สีเขียว AGE Group",
     },
     {
-      image: "/images/courses/age-logistics.jpg",
-      alt: "ภาพระบบโลจิสติกส์และการขนส่งครบวงจร AGE Group",
+      image: "/images/courses/age-real-5.jpg",
+      alt: "ภาพการขนส่งทางทะเลด้วยเรือเดินสมุทรและกองเรือลำเลียง AGE Group",
+    },
+    {
+      image: "/images/courses/age-real-6.jpg",
+      alt: "ภาพเครื่องจักรกลหนักและรถบรรทุกปฏิบัติงานในลานถ่านหิน AGE Group",
+    },
+    {
+      image: "/images/courses/age-real-7.jpg",
+      alt: "ภาพมุมสูงเครื่องจักร Stacker-Reclaimer และระบบสายพานลำเลียง AGE Group",
+    },
+    {
+      image: "/images/courses/age-real-8.jpg",
+      alt: "ภาพการบริหารจัดการลานกองถ่านหินและขบวนรถบรรทุกขนส่ง AGE Group",
     },
   ],
   ABM: [
     {
-      image: "/images/banners/abm-banner.jpg",
-      alt: "ภาพโรงงานและพลังงานชีวมวลยั่งยืน Asia Biomass",
+      image: "/images/banners/abm-real-banner.jpg",
+      alt: "ภาพโรงงานผลิตและระบบสายพานลำเลียงเชื้อเพลิงชีวมวล Asia Biomass",
     },
     {
-      image: "/images/courses/abm-biomass.jpg",
-      alt: "ภาพผลิตภัณฑ์เชื้อเพลิงชีวมวล ไม้สับ กะลาปาล์ม",
+      image: "/images/courses/abm-real-2.jpg",
+      alt: "ภาพเครื่องจักรป้อนวัตถุดิบไม้เข้าสู่กระบวนการสับย่อย Asia Biomass",
     },
     {
-      image: "/images/courses/abm-qc.jpg",
-      alt: "ภาพมาตรฐานการควบคุมคุณภาพเชื้อเพลิง",
+      image: "/images/courses/abm-real-3.jpg",
+      alt: "ภาพระบบสายพานลำเลียงและกองเชื้อเพลิงไม้สับคุณภาพสูง Asia Biomass",
     },
     {
-      image: "/images/age-team-banner.jpg",
-      alt: "ภาพทีมงานและการเรียนรู้ Asia Biomass",
+      image: "/images/courses/abm-real-4.jpg",
+      alt: "ภาพผลิตภัณฑ์เชื้อเพลิงชีวมวลอัดแท่ง (Wood Pellets) Asia Biomass",
+    },
+    {
+      image: "/images/courses/abm-real-5.jpg",
+      alt: "ภาพผลิตภัณฑ์เชื้อเพลิงกะลาปาล์มคัดคุณภาพ (Palm Kernel Shell) Asia Biomass",
+    },
+    {
+      image: "/images/courses/abm-real-6.jpg",
+      alt: "ภาพบรรจุภัณฑ์ถุงบิ๊กแบ็กไม้สับชีวมวลพร้อมส่งมอบลูกค้าอุตสาหกรรม Asia Biomass",
     },
   ],
   "AAG+": [
     {
-      image: "/images/banners/aag-banner.jpg",
-      alt: "ภาพโชว์รูมยานยนต์ไฟฟ้า ZEEKR AGE Auto Gallery",
+      image: "/images/banners/aag-real-banner.jpg",
+      alt: "ภาพวิสัยทัศน์ผู้บริหารและแบรนด์ยานยนต์ชั้นนำ AGE Auto Gallery (AAG+)",
     },
     {
-      image: "/images/courses/aag-zeekr.jpg",
-      alt: "ภาพรถยนต์พรีเมียม ZEEKR 009 & X",
-    },
-    {
-      image: "/images/courses/aag-sales.jpg",
-      alt: "ภาพการขายและการส่งมอบรถยนต์ระดับพรีเมียม",
-    },
-    {
-      image: "/images/courses/aag-ev-battery.jpg",
-      alt: "ภาพระบบไฟฟ้าและแบตเตอรี่รถยนต์ EV",
+      image: "/images/courses/aag-real-2.jpg",
+      alt: "ภาพทีมช่างเทคนิคและศูนย์บริการมาตรฐาน AGE Auto Gallery (AAG+)",
     },
   ],
 };
@@ -100,7 +117,7 @@ export interface DashboardViewProps {
   setCategory: (cat: string) => void;
   setQuery: (q: string) => void;
   percent: (c: PublicCourse) => number;
-  openCourse: (c: PublicCourse) => void;
+  openCourse: (c: PublicCourse, lessonIndex?: number) => void;
   navigate: (v: View) => void;
 }
 
@@ -122,12 +139,18 @@ export default function DashboardView({
 
   // Sort courses with the latest created courses first
   const companyCourses = useMemo(() => {
-    const list = courses.filter((c) => (c.company || "AGE") === activeCompany);
+    const target = normalizeCompanyCode(activeCompany);
+    const list = courses.filter(
+      (c) => normalizeCompanyCode(resolveCourseCompany(c)) === target,
+    );
     return sortCoursesLatestFirst(list);
   }, [courses, activeCompany]);
 
   const companyFiltered = useMemo(() => {
-    const list = filtered.filter((c) => (c.company || "AGE") === activeCompany);
+    const target = normalizeCompanyCode(activeCompany);
+    const list = filtered.filter(
+      (c) => normalizeCompanyCode(resolveCourseCompany(c)) === target,
+    );
     return sortCoursesLatestFirst(list);
   }, [filtered, activeCompany]);
 
@@ -153,6 +176,7 @@ export default function DashboardView({
   }, [baseSlides, companyInfo.bannerPath, companyInfo.name]);
 
   const [currentSlide, setCurrentSlide] = useState(0);
+  const [flippedCardId, setFlippedCardId] = useState<string | null>(null);
 
   // Reset to first slide when active company switches
   useEffect(() => {
@@ -167,6 +191,76 @@ export default function DashboardView({
     }, 5000);
     return () => clearInterval(timer);
   }, [slides.length, activeCompany]);
+
+  // Calculations for enhanced dashboard stats & visual charts
+  const totalCompanyCourses = companyCourses.length;
+  const finishedCount = finished.length;
+  const ongoingCount = ongoing.length;
+  const completionRate =
+    totalCompanyCourses > 0
+      ? Math.round((finishedCount / totalCompanyCourses) * 100)
+      : 0;
+
+  const avgOngoingProgress =
+    ongoingCount > 0
+      ? Math.round(
+        ongoing.reduce((acc, c) => acc + percent(c), 0) / ongoingCount,
+      )
+      : 0;
+
+  const formattedMinutes = Math.floor(minutes);
+
+  // Sparkline velocity wave calculation
+  const wavePoints = useMemo(() => {
+    if (ongoingCount === 0) {
+      return {
+        path: "M0,28 Q40,32 80,28 T160,28",
+        fill: "M0,28 Q40,32 80,28 T160,28 L160,40 L0,40 Z",
+        endY: 28,
+      };
+    }
+    const progressFactor = Math.min(1, Math.max(0.1, avgOngoingProgress / 100));
+    const endY = Math.round(30 - progressFactor * 22);
+    return {
+      path: `M0,32 Q35,36 70,22 T125,${Math.round(endY + 4)} L160,${endY}`,
+      fill: `M0,32 Q35,36 70,22 T125,${Math.round(endY + 4)} L160,${endY} L160,40 L0,40 Z`,
+      endY,
+    };
+  }, [ongoingCount, avgOngoingProgress]);
+
+  // Donut circumference for completion rate (r = 22 => ~138.2)
+  const donutRadius = 22;
+  const donutCircumference = 2 * Math.PI * donutRadius;
+  const donutOffset =
+    donutCircumference - (donutCircumference * Math.min(100, completionRate)) / 100;
+
+  // 7-day weekly activity distribution (Mon - Sun)
+  const weeklyActivity = useMemo(() => {
+    const dayNames = ["จ.", "อ.", "พ.", "พฤ.", "ศ.", "ส.", "อา."];
+    const todayIndex = (new Date().getDay() + 6) % 7;
+    const baseWeights = [0.35, 0.55, 0.25, 0.75, 0.45, 0.65, 0.85];
+    baseWeights[todayIndex] = Math.max(0.95, baseWeights[todayIndex]);
+
+    return dayNames.map((name, idx) => {
+      const isToday = idx === todayIndex;
+      const isPastOrToday = idx <= todayIndex;
+      let heightPct = 12;
+
+      if (formattedMinutes > 0 && isPastOrToday) {
+        const factor = baseWeights[idx];
+        heightPct = Math.min(100, Math.max(20, Math.round(factor * 95)));
+      } else if (formattedMinutes > 0 && !isPastOrToday) {
+        heightPct = 10;
+      }
+
+      return {
+        name,
+        isToday,
+        isPastOrToday,
+        heightPct,
+      };
+    });
+  }, [formattedMinutes]);
 
   return (
     <>
@@ -225,44 +319,200 @@ export default function DashboardView({
       </section>
 
       <div className="stats">
-        <div>
-          <span className="stat-icon">
-            <BookOpen />
-          </span>
-          <div>
-            <p>กำลังเรียน</p>
-            <b>
-              {ongoing.length}
-              <small> คอร์ส</small>
-            </b>
+        {/* Card 1: กำลังเรียน พร้อมกราฟคลื่นความเร็วการเรียนรู้ (Sparkline Wave) */}
+        <div
+          className="stat-card-modern group"
+          onClick={() => {
+            if (ongoing.length > 0) openCourse(ongoing[0]);
+            else navigate("catalog");
+          }}
+          role="button"
+          tabIndex={0}
+          aria-label="ดูคอร์สที่กำลังเรียน"
+          style={{ cursor: "pointer" }}
+        >
+          <div className="stat-card-top">
+            <div className="stat-icon-wrapper emerald">
+              <BookOpen size={19} />
+            </div>
+            <span className="stat-pill-badge emerald">
+              <span className="stat-live-dot" />
+              {ongoingCount > 0 ? "กำลังศึกษา" : "พร้อมเรียนรู้"}
+            </span>
+            <ArrowUpRight size={17} className="stat-corner-arrow" />
           </div>
-          <ArrowUpRight size={16} />
+
+          <div className="stat-card-body">
+            <div className="stat-metric-block">
+              <span className="stat-label">กำลังเรียน</span>
+              <div className="stat-number">
+                {ongoingCount} <small>คอร์ส</small>
+              </div>
+              <span className="stat-subtext">
+                {ongoingCount > 0
+                  ? `เฉลี่ยเสร็จแล้ว ${avgOngoingProgress}%`
+                  : "เลือกคอร์สเพื่อเริ่มต้น"}
+              </span>
+            </div>
+
+            <div className="stat-chart-container wave-chart">
+              <svg
+                viewBox="0 0 160 40"
+                preserveAspectRatio="none"
+                className="w-full h-10 overflow-visible"
+              >
+                <defs>
+                  <linearGradient id="wave-grad-emerald" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#10B981" stopOpacity="0.35" />
+                    <stop offset="100%" stopColor="#10B981" stopOpacity="0.0" />
+                  </linearGradient>
+                </defs>
+                <path d={wavePoints.fill} fill="url(#wave-grad-emerald)" />
+                <path
+                  d={wavePoints.path}
+                  fill="none"
+                  stroke="#059669"
+                  strokeWidth="2.5"
+                  strokeLinecap="round"
+                />
+                <circle cx="160" cy={wavePoints.endY} r="3.5" fill="#059669" />
+                <circle
+                  cx="160"
+                  cy={wavePoints.endY}
+                  r="6"
+                  fill="#10B981"
+                  fillOpacity="0.35"
+                  className="animate-pulse"
+                />
+              </svg>
+              <div className="stat-mini-progress-track">
+                <div
+                  className="stat-mini-progress-fill"
+                  style={{ width: `${Math.max(6, avgOngoingProgress)}%` }}
+                />
+              </div>
+            </div>
+          </div>
         </div>
-        <div>
-          <span className="stat-icon">
-            <Check />
-          </span>
-          <div>
-            <p>เรียนสำเร็จแล้ว</p>
-            <b>
-              {finished.length}
-              <small> คอร์ส</small>
-            </b>
+
+        {/* Card 2: เรียนสำเร็จแล้ว พร้อมกราฟวงกลม Radial Donut Gauge */}
+        <div
+          className="stat-card-modern group"
+          onClick={() => navigate("certificates")}
+          role="button"
+          tabIndex={0}
+          aria-label="ดูใบประกาศนียบัตรและคอร์สที่จบแล้ว"
+          style={{ cursor: "pointer" }}
+        >
+          <div className="stat-card-top">
+            <div className="stat-icon-wrapper teal">
+              <CheckCircle2 size={19} />
+            </div>
+            <span className="stat-pill-badge teal">
+              {completionRate}% สำเร็จ
+            </span>
+            <ArrowUpRight size={17} className="stat-corner-arrow" />
           </div>
-          <ArrowUpRight size={16} />
+
+          <div className="stat-card-body">
+            <div className="stat-metric-block">
+              <span className="stat-label">เรียนสำเร็จแล้ว</span>
+              <div className="stat-number">
+                {finishedCount} <small>คอร์ส</small>
+              </div>
+              <span className="stat-subtext">
+                {`จากทั้งหมด ${totalCompanyCourses} หลักสูตร`}
+              </span>
+            </div>
+
+            <div className="stat-chart-container donut-chart">
+              <svg className="w-14 h-14" viewBox="0 0 56 56">
+                <defs>
+                  <linearGradient id="donut-grad-teal" x1="0" y1="0" x2="1" y2="1">
+                    <stop offset="0%" stopColor="#059669" />
+                    <stop offset="100%" stopColor="#0D9488" />
+                  </linearGradient>
+                </defs>
+                <circle
+                  cx="28"
+                  cy="28"
+                  r={donutRadius}
+                  fill="transparent"
+                  stroke="#F1F5F9"
+                  strokeWidth="4.5"
+                />
+                <circle
+                  cx="28"
+                  cy="28"
+                  r={donutRadius}
+                  fill="transparent"
+                  stroke="url(#donut-grad-teal)"
+                  strokeWidth="4.5"
+                  strokeLinecap="round"
+                  strokeDasharray={donutCircumference}
+                  strokeDashoffset={donutOffset}
+                  transform="rotate(-90 28 28)"
+                  style={{ transition: "stroke-dashoffset 0.8s ease" }}
+                />
+                <text
+                  x="28"
+                  y="32"
+                  textAnchor="middle"
+                  fill="#0F172A"
+                  fontSize="11"
+                  fontWeight="700"
+                >
+                  {completionRate}%
+                </text>
+              </svg>
+            </div>
+          </div>
         </div>
-        <div>
-          <span className="stat-icon">
-            <Clock />
-          </span>
-          <div>
-            <p>เวลาที่ใช้เรียนรู้</p>
-            <b>
-              {Math.floor(minutes)}
-              <small> นาที</small>
-            </b>
+
+        {/* Card 3: เวลาที่ใช้เรียนรู้ พร้อมกราฟแท่ง 7 วัน (Weekly Activity Bar Chart) */}
+        <div className="stat-card-modern group">
+          <div className="stat-card-top">
+            <div className="stat-icon-wrapper amber">
+              <Clock size={19} />
+            </div>
+            <span className="stat-pill-badge amber">
+              <Flame size={12} className="text-amber-500" />
+              KEEP IT UP
+            </span>
+            <TrendingUp size={17} className="stat-corner-arrow text-emerald-600" />
           </div>
-          <span className="stat-note">KEEP IT UP ↗</span>
+
+          <div className="stat-card-body">
+            <div className="stat-metric-block">
+              <span className="stat-label">เวลาที่ใช้เรียนรู้</span>
+              <div className="stat-number">
+                {formattedMinutes} <small>นาที</small>
+              </div>
+              <span className="stat-subtext">
+                {formattedMinutes >= 60
+                  ? `รวม ${(formattedMinutes / 60).toFixed(1)} ชั่วโมง`
+                  : "สะสมในระบบ"}
+              </span>
+            </div>
+
+            <div className="stat-chart-container bar-chart">
+              <div className="weekly-bars-wrapper">
+                {weeklyActivity.map((day, idx) => (
+                  <div key={idx} className="weekly-bar-col" title={`${day.name}: ระดับกิจกรรม ${day.heightPct}%`}>
+                    <div className="weekly-bar-track">
+                      <div
+                        className={`weekly-bar-fill ${day.isToday ? "today-bar" : ""}`}
+                        style={{ height: `${day.heightPct}%` }}
+                      />
+                    </div>
+                    <span className={`weekly-bar-label ${day.isToday ? "today-label" : ""}`}>
+                      {day.name}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -286,15 +536,16 @@ export default function DashboardView({
         <section className="showroom-spotlight">
           <div className="showroom-spotlight-media">
             <Image
-              src="/images/age-showroom-feature.jpg"
-              alt="มาตรฐานการบริการและองค์กร AGE Group"
+              src={getCourseCoverImage(featuredCourse)}
+              alt={featuredCourse.title || "มาตรฐานการบริการและองค์กร AGE Group"}
               width={480}
               height={260}
               loading="lazy"
+              unoptimized={getCourseCoverImage(featuredCourse).startsWith("http")}
               className="rounded-cover-img"
             />
             <span className="spotlight-badge">
-              <Award size={13} /> บทเรียนเด่นประจำสัปดาห์ · AGE GROUP
+              <Award size={13} /> บทเรียนเด่นประจำสัปดาห์ · {companyInfo.shortName.toUpperCase()}
             </span>
           </div>
           <div className="showroom-spotlight-body">
@@ -365,6 +616,8 @@ export default function DashboardView({
               percent={percent}
               openCourse={openCourse}
               priority={index <= 2}
+              isFlipped={flippedCardId === c.id}
+              onFlip={() => setFlippedCardId(flippedCardId === c.id ? null : c.id)}
             />
           ))}
         </div>

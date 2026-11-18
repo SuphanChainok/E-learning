@@ -13,12 +13,22 @@ import {
   timingSafeEqual,
   createHmac,
 } from "node:crypto";
+import bcrypt from "bcryptjs";
+
 export function hashPassword(password: string): string {
   const salt = randomBytes(16).toString("hex");
   return salt + ":" + scryptSync(password, salt, 64).toString("hex");
 }
+
+export function hashPasswordBcrypt(password: string): Promise<string> {
+  return bcrypt.hash(password, 10);
+}
+
 export function verifyPassword(password: string, stored: string): boolean {
   try {
+    if (stored.startsWith("$2a$") || stored.startsWith("$2b$") || stored.startsWith("$2y$")) {
+      return bcrypt.compareSync(password, stored);
+    }
     const [salt, hash] = stored.split(":");
     const actual = scryptSync(password, salt, 64);
     const expected = Buffer.from(hash, "hex");
@@ -182,6 +192,9 @@ export function validateCourse(value: unknown): CourseData {
     company: ["ABM", "AGE", "AAG+"].includes(String(input.company))
       ? (input.company as Company)
       : "AGE",
+    companyId: typeof input.companyId === "string" && input.companyId.trim()
+      ? input.companyId.trim()
+      : (["ABM", "AGE", "AAG+"].includes(String(input.company)) ? String(input.company) : "AGE"),
     thumbnail:
       typeof input.thumbnail === "string" && input.thumbnail.trim()
         ? input.thumbnail.trim()

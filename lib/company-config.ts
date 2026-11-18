@@ -1,4 +1,4 @@
-export type Company = "ABM" | "AGE" | "AAG+";
+export type Company = string;
 
 export const COMPANIES: Company[] = ["AGE", "ABM", "AAG+"];
 
@@ -33,7 +33,7 @@ export const COMPANIES_CONFIG: Record<Company, CompanyConfig> = {
       "ดำเนินธุรกิจจัดจำหน่ายถ่านหินสะอาด, ให้บริการโลจิสติกส์ครบวงจร, ผลิตและจำหน่ายพลังงานยั่งยืน (RDF/ชีวมวล) และการลงทุนในยานยนต์ไฟฟ้า",
     description: "ผู้นำธุรกิจพลังงานครบวงจร โลจิสติกส์ พลังงานทดแทน และยานยนต์ไฟฟ้า",
     logoPath: "/images/logos/age-logo.png",
-    bannerPath: "/images/banners/age-banner.jpg",
+    bannerPath: "/images/banners/age-real-banner.jpg",
     themeColor: "emerald",
     primaryColor: "#005B36",
     tagline: "A LITTLE LEARNING. A BIG DIFFERENCE.",
@@ -52,7 +52,7 @@ export const COMPANIES_CONFIG: Record<Company, CompanyConfig> = {
       "จัดจำหน่ายกะลาปาล์ม, ไม้สับ, ขี้เลื่อย, ชีวมวลอัดแท่ง และบริการจัดส่งเชื้อเพลิงให้กับโรงงานอุตสาหกรรมและโรงไฟฟ้าชีวมวล",
     description: "ผู้เชี่ยวชาญด้านการจัดหาและจัดจำหน่าย เชื้อเพลิงชีวมวลชั้นนำของประเทศไทย",
     logoPath: "/images/logos/abm-logo.png",
-    bannerPath: "/images/banners/abm-banner.jpg",
+    bannerPath: "/images/banners/abm-real-banner.jpg",
     themeColor: "blue",
     primaryColor: "#0284C7",
     tagline: "LEADER IN BIOMASS & GREEN POWER",
@@ -71,7 +71,7 @@ export const COMPANIES_CONFIG: Record<Company, CompanyConfig> = {
       "ตัวแทนจำหน่ายและศูนย์บริการพรีเมียมแบรนด์ ZEEKR, OMODA & JAECOO / CHERY และ Mitsubishi Motors อย่างเป็นทางการ",
     description: "กลุ่มธุรกิจค้าปลีกและบริการด้านยานยนต์ เน้นตลาดยานยนต์ไฟฟ้า (EV) และไฮบริด",
     logoPath: "/images/logos/aag-logo.png",
-    bannerPath: "/images/banners/aag-banner.jpg",
+    bannerPath: "/images/banners/aag-real-banner.jpg",
     themeColor: "gray",
     primaryColor: "#004b2b",
     tagline: "EXCELLENCE IN AUTOMOTIVE & SERVICE",

@@ -69,9 +69,14 @@ export async function POST(req: NextRequest) {
       { status: 200, headers: { "Cache-Control": "no-store" } },
     );
 
+    const fwdProto = req.headers.get("x-forwarded-proto")?.split(",")[0]?.trim();
+    const isSecure = fwdProto
+      ? fwdProto === "https"
+      : new URL(req.url).protocol === "https:";
+
     response.cookies.set("aag_session", token, {
       httpOnly: true,
-      secure: new URL(req.url).protocol === "https:",
+      secure: isSecure,
       sameSite: "lax",
       maxAge: 604800,
       path: "/",

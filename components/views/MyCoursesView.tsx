@@ -1,22 +1,45 @@
 "use client";
-import { BookOpen, Search, Leaf, ArrowUpRight } from "lucide-react";
+import { useMemo, useState } from "react";
+import Image from "next/image";
 import {
+  BookOpen,
+  Search,
+  Leaf,
+  ArrowUpRight,
+  Play,
+  Award,
+  Flame,
+  Sparkles,
+  SlidersHorizontal,
+  RotateCcw,
+  X,
+} from "lucide-react";
+import {
+  type PublicUser,
   type PublicCourse,
   type View,
-  COURSE_CATEGORIES,
+  normalizeCompanyCode,
+  resolveCourseCompany,
+  sortCoursesLatestFirst,
 } from "../../lib/types";
 import { useCompany } from "../../lib/company-context";
-import CourseCard from "../CourseCard";
+import CourseCard, { getCourseCoverImage } from "../CourseCard";
+
+type MySortOption = "in_progress_first" | "progress_desc" | "progress_asc" | "latest";
 
 export interface MyCoursesViewProps {
+  user?: PublicUser;
   courses: PublicCourse[];
   filtered: PublicCourse[];
+  certified?: PublicCourse[];
+  minutes?: number;
   query: string;
   setQuery: (q: string) => void;
   category: string;
   setCategory: (cat: string) => void;
   percent: (c: PublicCourse) => number;
-  openCourse: (c: PublicCourse) => void;
+  openCourse: (c: PublicCourse, lessonIndex?: number) => void;
+  setCertificate?: (course: PublicCourse | null) => void;
   navigate: (v: View) => void;
 }
 
@@ -32,85 +55,304 @@ export default function MyCoursesView({
   navigate,
 }: MyCoursesViewProps) {
   const { activeCompany } = useCompany();
-  const companyCourses = courses.filter((c) => (c.company || "AGE") === activeCompany);
-  const companyFiltered = filtered.filter((c) => (c.company || "AGE") === activeCompany);
-  const myCourses = companyFiltered.filter((c) => percent(c) > 0);
-  const totalMyCoursesCount = companyCourses.filter((c) => percent(c) > 0).length;
+  const [sortBy, setSortBy] = useState<MySortOption>("in_progress_first");
+  const [flippedCardId, setFlippedCardId] = useState<string | null>(null);
 
-  // Derive categories dynamically from the active company's actual courses
-  const companyCategories = [
-    "ทั้งหมด",
-    ...Array.from(
-      new Set(companyCourses.map((c) => c.category).filter(Boolean)),
-    ),
-  ];
+  const companyCourses = useMemo(() => {
+    const target = normalizeCompanyCode(activeCompany);
+    const list = courses.filter(
+      (c) => normalizeCompanyCode(resolveCourseCompany(c)) === target,
+    );
+    return sortCoursesLatestFirst(list);
+  }, [courses, activeCompany]);
+
+  const companyFiltered = useMemo(() => {
+    const target = normalizeCompanyCode(activeCompany);
+    const list = filtered.filter(
+      (c) => normalizeCompanyCode(resolveCourseCompany(c)) === target,
+    );
+    return sortCoursesLatestFirst(list);
+  }, [filtered, activeCompany]);
+
+  // All courses started by this user in the active company
+  const allMyCourses = useMemo(
+    () => companyCourses.filter((c) => percent(c) > 0),
+    [companyCourses, percent],
+  );
+
+  const inProgressCourses = useMemo(
+    () =>
+      allMyCourses
+        .filter((c) => {
+          const p = percent(c);
+          return p > 0 && p < 100;
+        })
+        .sort((a, b) => percent(b) - percent(a)),
+    [allMyCourses, percent],
+  );
+
+  const completedCourses = useMemo(
+    () => allMyCourses.filter((c) => percent(c) === 100),
+    [allMyCourses, percent],
+  );
+
+  // Featured course to resume right away (highest progress among in-progress courses)
+  const upNextCourse = inProgressCourses[0] || null;
+  const upNextPct = upNextCourse ? percent(upNextCourse) : 0;
+
+  // Categories with counts specifically from the user's started courses
+  const myCategoryItems = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const course of allMyCourses) {
+      if (course.category) {
+        counts.set(course.category, (counts.get(course.category) || 0) + 1);
+      }
+    }
+    return [
+      { name: "ทั้งหมด", count: allMyCourses.length },
+      ...Array.from(counts.entries()).map(([name, count]) => ({ name, count })),
+    ];
+  }, [allMyCourses]);
+
+  // Filtered and sorted personal courses
+  const displayMyCourses = useMemo(() => {
+    const base = companyFiltered.filter((c) => percent(c) > 0);
+
+    if (sortBy === "in_progress_first") {
+      return [...base].sort((a, b) => {
+        const pa = percent(a);
+        const pb = percent(b);
+        const aInProg = pa > 0 && pa < 100 ? 1 : 0;
+        const bInProg = pb > 0 && pb < 100 ? 1 : 0;
+        if (aInProg !== bInProg) return bInProg - aInProg;
+        return pb - pa;
+      });
+    }
+    if (sortBy === "progress_desc") {
+      return [...base].sort((a, b) => percent(b) - percent(a));
+    }
+    if (sortBy === "progress_asc") {
+      return [...base].sort((a, b) => percent(a) - percent(b));
+    }
+    return base;
+  }, [companyFiltered, percent, sortBy]);
+
+  const hasActiveFilters =
+    category !== "ทั้งหมด" ||
+    query.trim() !== "" ||
+    sortBy !== "in_progress_first";
+
+  const resetMyFilters = () => {
+    setCategory("ทั้งหมด");
+    setQuery("");
+    setSortBy("in_progress_first");
+  };
 
   return (
     <>
-      <div className="page-heading">
-        <div>
-          <span className="eyebrow">YOUR PERSONAL JOURNEY</span>
-          <h1>เส้นทางการเรียนรู้ของฉัน</h1>
-          <p>กลับมาเรียนต่อ และติดตามทุกก้าวของคุณ</p>
-        </div>
-      </div>
-      <section className="catalog-section">
-        <div className="section-heading">
-          <div>
-            <h2>
-              คอร์สของฉัน
-              <span className="count">{totalMyCoursesCount}</span>
-            </h2>
-          </div>
-          <label className="search">
-            <Search size={17} />
-            <input
-              aria-label="ค้นหาคอร์ส"
-              placeholder="ค้นหาคอร์สเรียน…"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
+      {/* 1. Personal "Continue Where You Left Off" Spotlight Card */}
+      {upNextCourse ? (
+        <section className="my-upnext-spotlight" aria-label="คอร์สที่กำลังเรียนค้างไว้">
+          <div className="my-upnext-thumb" onClick={() => openCourse(upNextCourse)}>
+            <Image
+              src={getCourseCoverImage(upNextCourse)}
+              alt={upNextCourse.title}
+              fill
+              sizes="(max-width: 760px) 100vw, 280px"
+              unoptimized={getCourseCoverImage(upNextCourse).startsWith("http")}
+              className="my-upnext-img"
             />
-          </label>
-        </div>
-        <div className="filters">
-          {companyCategories.map((c) => (
+            <div className="my-upnext-thumb-overlay" />
+            <span className="my-upnext-pct-badge">เรียนแล้ว {upNextPct}%</span>
+          </div>
+
+          <div className="my-upnext-body">
+            <div className="my-upnext-top">
+              <span className="my-upnext-kicker">
+                <Flame size={13} />
+                <span>เรียนต่อจากที่ค้างไว้ · อีกเพียง {100 - upNextPct}% จะเรียนจบคอร์สนี้</span>
+              </span>
+              <span className="my-upnext-cat">{upNextCourse.category}</span>
+            </div>
+
+            <h2 onClick={() => openCourse(upNextCourse)}>{upNextCourse.title}</h2>
+            <p>
+              {upNextCourse.description ||
+                `ผู้สอน: ${upNextCourse.instructor} · ระยะเวลา ${upNextCourse.duration} นาที (${upNextCourse.lessons.length} บทเรียน)`}
+            </p>
+
+            <div className="my-upnext-footer">
+              <div className="my-upnext-progress-wrap">
+                <div className="my-upnext-progress-labels">
+                  <span>ความคืบหน้าของคุณในคอร์สนี้</span>
+                  <strong>{upNextPct}%</strong>
+                </div>
+                <div className="my-upnext-progress-bar">
+                  <span style={{ width: `${upNextPct}%` }} />
+                </div>
+              </div>
+
+              <button
+                type="button"
+                className="my-upnext-cta"
+                onClick={() => openCourse(upNextCourse)}
+              >
+                <Play size={15} fill="currentColor" />
+                <span>เรียนต่อให้จบ</span>
+              </button>
+            </div>
+          </div>
+        </section>
+      ) : completedCourses.length > 0 ? (
+        <section className="my-allclear-banner" aria-label="สถานะเรียนจบครบ">
+          <div className="my-allclear-left">
+            <div className="my-allclear-icon">
+              <Award size={22} />
+            </div>
+            <div>
+              <strong>คุณเรียนจบครบทุกคอร์สที่เริ่มไว้แล้ว!</strong>
+              <p>
+                สะสมความสำเร็จแล้ว {completedCourses.length} หลักสูตร สามารถทบทวนบทเรียนเดิมหรือดูใบประกาศนียบัตรของคุณได้ทันที
+              </p>
+            </div>
+          </div>
+          <div className="my-allclear-actions">
             <button
-              className={category === c ? "selected" : ""}
-              key={c}
-              onClick={() => setCategory(c)}
+              type="button"
+              className="my-allclear-btn secondary"
+              onClick={() => navigate("certificates")}
             >
-              {c}
+              <Award size={15} />
+              <span>ดูใบประกาศของฉัน</span>
             </button>
-          ))}
+            <button
+              type="button"
+              className="my-allclear-btn primary"
+              onClick={() => navigate("catalog")}
+            >
+              <span>สำรวจคอร์สใหม่</span>
+              <ArrowUpRight size={16} />
+            </button>
+          </div>
+        </section>
+      ) : null}
+
+      {/* 2. Personal Course Filter & Search Dock */}
+      <section className="catalog-section">
+        <div className="catalog-control-dock">
+          <div className="catalog-filter-row" style={{ paddingTop: 0 }}>
+            <div className="catalog-categories" role="tablist" aria-label="หมวดหมู่คอร์สของฉัน">
+              {myCategoryItems.map((item) => (
+                <button
+                  type="button"
+                  key={item.name}
+                  className={`catalog-cat-btn ${category === item.name ? "selected" : ""}`}
+                  onClick={() => setCategory(item.name)}
+                >
+                  <span>{item.name}</span>
+                  <span className="catalog-cat-count">{item.count}</span>
+                </button>
+              ))}
+            </div>
+
+            <div className="catalog-toolbar-actions">
+              <label className="catalog-search-box">
+                <Search size={16} className="catalog-search-icon" />
+                <input
+                  aria-label="ค้นหาคอร์สของฉัน"
+                  placeholder="ค้นหาในคอร์สของฉัน…"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                />
+                {query.trim() !== "" && (
+                  <button
+                    type="button"
+                    className="catalog-search-clear"
+                    onClick={() => setQuery("")}
+                    aria-label="ล้างคำค้นหา"
+                  >
+                    <X size={13} />
+                  </button>
+                )}
+              </label>
+
+              <label className="catalog-sort-box" aria-label="เรียงลำดับคอร์สของฉัน">
+                <SlidersHorizontal size={14} className="catalog-sort-icon" />
+                <select
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as MySortOption)}
+                >
+                  <option value="in_progress_first">เรียงตาม: เรียนค้างไว้ก่อน</option>
+                  <option value="progress_desc">ความคืบหน้า: มากไปน้อย</option>
+                  <option value="progress_asc">ความคืบหน้า: น้อยไปมาก</option>
+                  <option value="latest">เรียงตาม: ล่าสุด</option>
+                </select>
+              </label>
+
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  className="catalog-reset-btn"
+                  onClick={resetMyFilters}
+                >
+                  <RotateCcw size={13} />
+                  <span>รีเซ็ตมุมมองของฉัน</span>
+                </button>
+              )}
+            </div>
+          </div>
         </div>
+
         <div className="course-grid">
-          {myCourses.map((c, index) => (
+          {displayMyCourses.map((c, index) => (
             <CourseCard
               key={c.id}
               course={c}
               percent={percent}
               openCourse={openCourse}
               priority={index <= 2}
+              isFlipped={flippedCardId === c.id}
+              onFlip={() => setFlippedCardId(flippedCardId === c.id ? null : c.id)}
             />
           ))}
         </div>
-        {!myCourses.length && (
+
+        {!displayMyCourses.length && (
           <div className="empty">
-            <BookOpen size={35} />
-            <h3>ยังไม่มีคอร์สที่เริ่มเรียน</h3>
-            <button
-              className="secondary"
-              onClick={() => {
-                setCategory("ทั้งหมด");
-                setQuery("");
-                navigate("catalog");
-              }}
-            >
-              สำรวจคอร์สทั้งหมด
-            </button>
+            {allMyCourses.length === 0 ? (
+              <>
+                <BookOpen size={36} />
+                <h3>คุณยังไม่มีคอร์สที่เริ่มเรียนในคลังส่วนตัว</h3>
+                <p>เลือกหลักสูตรที่สนใจจากคลังคอร์สเรียนเพื่อเริ่มสะสมความก้าวหน้าของคุณ</p>
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={() => {
+                    resetMyFilters();
+                    navigate("catalog");
+                  }}
+                >
+                  สำรวจคอร์สทั้งหมด
+                </button>
+              </>
+            ) : (
+              <>
+                <Sparkles size={34} />
+                <h3>ไม่พบคอร์สของคุณที่ตรงกับตัวกรอง</h3>
+                <p>ลองเปลี่ยนหมวดหมู่ หรือล้างคำค้นหาเพื่อดูคอร์สทั้งหมดของคุณ</p>
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={resetMyFilters}
+                >
+                  แสดงคอร์สของฉันทั้งหมด
+                </button>
+              </>
+            )}
           </div>
         )}
       </section>
+
       <div className="bottom-banner">
         <span className="banner-icon">
           <Leaf />
