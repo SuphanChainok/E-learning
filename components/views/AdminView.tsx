@@ -1,30 +1,24 @@
 "use client";
 import {
   useState,
-  useEffect,
   useMemo,
   type Dispatch,
   type FormEvent,
   type SetStateAction,
 } from "react";
 import Image from "next/image";
+import Link from "next/link";
 import {
   Plus,
   Trash2,
-  Search,
-  X,
-  UserPlus,
-  SlidersHorizontal,
-  RefreshCw,
   BookOpen,
   Users,
-  Award,
-  ShieldCheck,
+  Layers,
+  Clock,
   Pencil,
-  ChevronLeft,
-  ChevronRight,
-  Sparkles,
-  CheckCircle2,
+  Building2,
+  Search,
+  X,
 } from "lucide-react";
 import {
   type PublicUser,
@@ -33,11 +27,10 @@ import {
   type CourseDraft,
   type UserReport,
   type Role,
-  ROLE_LABELS,
   getRoleLabel,
-  normalizeRole,
-  canManageCourses,
   isAdminRole,
+  normalizeCompanyCode,
+  resolveCourseCompany,
   type Company,
   sortCoursesLatestFirst,
 } from "../../lib/types";
@@ -49,8 +42,8 @@ export interface AdminViewProps {
   user: PublicUser;
   courses: PublicCourse[];
   adminCourses: Course[];
-  users: UserReport[];
-  filteredUsers: UserReport[];
+  users?: UserReport[];
+  filteredUsers?: UserReport[];
   editor: CourseDraft | null;
   setEditor: Dispatch<SetStateAction<CourseDraft | null>>;
   emptyCourse: (company?: Company) => CourseDraft;
@@ -68,36 +61,33 @@ export interface AdminViewProps {
   handleSingleVideoUpload: (index: number, file: File) => void | Promise<void>;
   handleBatchVideoUpload: (files: FileList | File[]) => void | Promise<void>;
   detectVideoDuration: (fileOrUrl: File | string) => Promise<number>;
-  showAddUser: boolean;
-  setShowAddUser: (show: boolean) => void;
-  newUserName: string;
-  setNewUserName: (val: string) => void;
-  newUserEmail: string;
-  setNewUserEmail: (val: string) => void;
-  newUserPassword: string;
-  setNewUserPassword: (val: string) => void;
-  newUserRole: Role;
-  setNewUserRole: (role: Role) => void;
-  handleAddUser: (e: FormEvent<HTMLFormElement>) => void | Promise<void>;
-  syncingUsers: boolean;
-  syncStatus: string;
-  handleSyncUsers: () => void | Promise<void>;
-  exportReport: () => void;
-  userSearchQuery: string;
-  setUserSearchQuery: (q: string) => void;
-  userRoleFilter: "all" | Role;
-  setUserRoleFilter: (role: "all" | Role) => void;
-  handleRoleChange: (userId: string, newRole: Role) => void | Promise<void>;
-  openCoursePermModal: (u: UserReport) => void;
-  handleDeleteUser: (u: UserReport) => void | Promise<void>;
+  showAddUser?: boolean;
+  setShowAddUser?: (show: boolean) => void;
+  newUserName?: string;
+  setNewUserName?: (val: string) => void;
+  newUserEmail?: string;
+  setNewUserEmail?: (val: string) => void;
+  newUserPassword?: string;
+  setNewUserPassword?: (val: string) => void;
+  newUserRole?: Role;
+  setNewUserRole?: (role: Role) => void;
+  handleAddUser?: (e: FormEvent<HTMLFormElement>) => void | Promise<void>;
+  syncingUsers?: boolean;
+  syncStatus?: string;
+  handleSyncUsers?: () => void | Promise<void>;
+  exportReport?: () => void;
+  userSearchQuery?: string;
+  setUserSearchQuery?: (q: string) => void;
+  userRoleFilter?: "all" | Role;
+  setUserRoleFilter?: (role: "all" | Role) => void;
+  handleRoleChange?: (userId: string, newRole: Role) => void | Promise<void>;
+  openCoursePermModal?: (u: UserReport) => void;
+  handleDeleteUser?: (u: UserReport) => void | Promise<void>;
 }
 
 export default function AdminView({
   user,
-  courses,
   adminCourses,
-  users,
-  filteredUsers,
   editor,
   setEditor,
   emptyCourse,
@@ -113,824 +103,394 @@ export default function AdminView({
   handleSingleVideoUpload,
   handleBatchVideoUpload,
   detectVideoDuration,
-  showAddUser,
-  setShowAddUser,
-  newUserName,
-  setNewUserName,
-  newUserEmail,
-  setNewUserEmail,
-  newUserPassword,
-  setNewUserPassword,
-  newUserRole,
-  setNewUserRole,
-  handleAddUser,
-  syncingUsers,
-  syncStatus,
-  handleSyncUsers,
-  exportReport,
-  userSearchQuery,
-  setUserSearchQuery,
-  userRoleFilter,
-  setUserRoleFilter,
-  handleRoleChange,
-  openCoursePermModal,
-  handleDeleteUser,
 }: AdminViewProps) {
-  const { activeCompany } = useCompany();
+  const { activeCompany, companyInfo } = useCompany();
   const isAdmin = isAdminRole(user.role);
 
-  const companyAdminCourses = useMemo(() => {
-    const list = adminCourses.filter(
-      (c) => (c.company || "AGE") === activeCompany,
-    );
-    return sortCoursesLatestFirst(list);
-  }, [adminCourses, activeCompany]);
-
-  // Manager only sees non-admin courses and only employee learners
-  const visibleCourses = isAdmin
-    ? companyAdminCourses
-    : companyAdminCourses.filter((c) => c.targetRole !== "admin");
-
-  const learnerUsers = users.filter(
-    (u) => normalizeRole(u.role) === "employee",
-  );
-  const visibleUsers = isAdmin
-    ? filteredUsers
-    : filteredUsers.filter((u) => normalizeRole(u.role) === "employee");
-
-  const totalPassedEnrollments = (isAdmin ? users : learnerUsers).reduce(
-    (sum, u) =>
-      sum +
-      u.progress.filter(
-        (p) => p.passed && courses.some((c) => c.id === p.courseId),
-      ).length,
-    0,
-  );
-
-  const adminAndManagerCount = users.filter((u) =>
-    canManageCourses(u.role),
-  ).length;
-
+  const [courseSearchQuery, setCourseSearchQuery] = useState("");
   const [failedThumbIds, setFailedThumbIds] = useState<Record<string, boolean>>(
     {},
   );
 
-  const [currentPage, setCurrentPage] = useState<number>(1);
-  const [itemsPerPage, setItemsPerPage] = useState<number | "all">(10);
+  const companyAdminCourses = useMemo(() => {
+    const target = normalizeCompanyCode(activeCompany);
+    const list = adminCourses.filter(
+      (c) => normalizeCompanyCode(resolveCourseCompany(c)) === target,
+    );
+    return sortCoursesLatestFirst(list);
+  }, [adminCourses, activeCompany]);
 
-  // Reset to first page when search or role filter changes
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [userSearchQuery, userRoleFilter]);
+  // Manager only sees non-admin courses
+  const visibleCourses = useMemo(
+    () =>
+      isAdmin
+        ? companyAdminCourses
+        : companyAdminCourses.filter((c) => c.targetRole !== "admin"),
+    [isAdmin, companyAdminCourses],
+  );
 
-  const totalItems = visibleUsers.length;
-  const isAll = itemsPerPage === "all";
-  const perPageNum = isAll ? totalItems : itemsPerPage;
-  const totalPages = isAll ? 1 : Math.max(1, Math.ceil(totalItems / perPageNum));
-  const safePage = Math.min(Math.max(1, currentPage), totalPages);
+  // กรองรายการคอร์สตามคำค้นหาใน Course Toolbar
+  const filteredCourses = useMemo(() => {
+    const term = courseSearchQuery.trim().toLocaleLowerCase();
+    if (!term) return visibleCourses;
+    return visibleCourses.filter((c) =>
+      `${c.title} ${c.category || ""} ${c.instructor || ""} ${c.description || ""}`
+        .toLocaleLowerCase()
+        .includes(term),
+    );
+  }, [visibleCourses, courseSearchQuery]);
 
-  const startIndex = totalItems === 0 ? 0 : (safePage - 1) * perPageNum;
-  const endIndex = isAll ? totalItems : Math.min(startIndex + perPageNum, totalItems);
-  const paginatedUsers = isAll
-    ? visibleUsers
-    : visibleUsers.slice(startIndex, endIndex);
+  const totalLessonsCount = useMemo(
+    () => visibleCourses.reduce((sum, c) => sum + (c.lessons?.length || 0), 0),
+    [visibleCourses],
+  );
 
-  const getPageNumbers = (): (number | string)[] => {
-    if (totalPages <= 7) {
-      return Array.from({ length: totalPages }, (_, i) => i + 1);
-    }
-    if (safePage <= 4) {
-      return [1, 2, 3, 4, 5, "...", totalPages];
-    }
-    if (safePage >= totalPages - 3) {
-      return [
-        1,
-        "...",
-        totalPages - 4,
-        totalPages - 3,
-        totalPages - 2,
-        totalPages - 1,
-        totalPages,
-      ];
-    }
-    return [1, "...", safePage - 1, safePage, safePage + 1, "...", totalPages];
-  };
+  const totalDurationMinutes = useMemo(
+    () => visibleCourses.reduce((sum, c) => sum + (Number(c.duration) || 0), 0),
+    [visibleCourses],
+  );
+
+  // เมื่อเปิดหน้าสร้างหรือแก้ไขคอร์ส ให้แสดง 3-Step Tabbed Workspace เต็มพื้นที่ทันทีโดยไม่ต้องเลื่อนผ่าน Header รายการคอร์ส
+  if (editor) {
+    return (
+      <CreateCourseModal
+        editor={editor}
+        setEditor={setEditor}
+        isAdmin={isAdmin}
+        busy={busy}
+        uploadingIndex={uploadingIndex}
+        uploadStatus={uploadStatus}
+        uploadCoverImage={uploadCoverImage}
+        saveCourse={saveCourse}
+        autoFillCourseTemplate={autoFillCourseTemplate}
+        autoFillQuiz={autoFillQuiz}
+        duplicateLesson={duplicateLesson}
+        handleSingleVideoUpload={handleSingleVideoUpload}
+        handleBatchVideoUpload={handleBatchVideoUpload}
+        detectVideoDuration={detectVideoDuration}
+      />
+    );
+  }
 
   return (
-    <>
-      <div className="page-heading">
-        <div>
-          <span className="eyebrow">
+    <div className="space-y-5">
+      {/* =================================================================
+          1. ส่วน Header และกลุ่มปุ่ม Action (Responsive Header)
+         ================================================================= */}
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 bg-white p-4 sm:p-5 rounded-2xl border border-gray-100 shadow-xs">
+        <div className="min-w-0">
+          <span className="inline-block text-[11px] font-bold tracking-wider uppercase text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full mb-1.5">
             {isAdmin
-              ? "SYSTEM ADMINISTRATION · AGE GROUP"
-              : "COURSE & LEARNING MANAGEMENT · AGE GROUP"}
+              ? `COURSE MANAGEMENT · ${companyInfo.shortName || activeCompany}`
+              : `LEARNING MANAGEMENT · ${companyInfo.shortName || activeCompany}`}
           </span>
-          <h1>
-            {isAdmin
-              ? "จัดการระบบและผู้ใช้งาน"
-              : "จัดการหลักสูตรและติดตามผลการเรียน"}
+          <h1 className="text-2xl sm:text-3xl font-bold text-gray-900 tracking-tight m-0">
+            จัดการหลักสูตรและสื่อการเรียนรู้
           </h1>
-          <p>
-            {isAdmin
-              ? "ดูแลหลักสูตรทั้งหมด กำหนดสิทธิ์ผู้ใช้งาน (RBAC) และซิงค์ข้อมูลบุคลากรจาก Azure Entra ID"
-              : "สร้างและแก้ไขหลักสูตร อัปโหลดคลิปวิดีโอ/แบบทดสอบ และติดตามความคืบหน้าของผู้เข้าอบรม"}
+          <p className="text-sm text-gray-500 mt-1 mb-0">
+            สร้างและแก้ไขหลักสูตรของ {companyInfo.shortName || activeCompany}{" "}
+            อัปโหลดคลิปวิดีโอบทเรียน และตั้งค่าแบบทดสอบท้ายคอร์ส
           </p>
         </div>
-        <button className="primary" onClick={() => setEditor(emptyCourse(activeCompany))}>
-          <Plus size={18} />
-          สร้างคอร์สใหม่
-        </button>
-      </div>
 
-      <div className="stats admin-stats">
-        <div>
-          <span className="stat-icon circle">
-            <BookOpen />
-          </span>
-          <div>
-            <p>{isAdmin ? "หลักสูตรในระบบ" : "หลักสูตรที่เปิดสอน"}</p>
-            <b>
-              {visibleCourses.length}
-              <small> คอร์ส</small>
-            </b>
-          </div>
-        </div>
-        <div>
-          <span className="stat-icon circle">
-            {isAdmin ? <ShieldCheck /> : <Users />}
-          </span>
-          <div>
-            <p>{isAdmin ? "ผู้ใช้งานทั้งหมด" : "ผู้เข้าอบรมทั้งหมด"}</p>
-            <b>
-              {isAdmin ? users.length : learnerUsers.length}
-              <small> คน</small>
-            </b>
-          </div>
+        {/* กลุ่มปุ่ม 3 ปุ่ม: บนมือถือเรียง 2 คอลัมน์คู่กัน และปุ่มหลักเต็มความกว้าง */}
+        <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 shrink-0">
+          <Link
+            href="/admin/users"
+            className="bg-white border border-gray-200 text-gray-700 hover:bg-gray-50 hover:border-emerald-300 hover:text-emerald-800 rounded-xl px-3.5 py-2 text-xs sm:text-sm font-medium shadow-xs inline-flex items-center justify-center gap-1.5 transition-colors text-decoration-none"
+          >
+            <Users size={15} className="text-emerald-700 shrink-0" />
+            <span className="truncate">จัดการรายชื่อผู้ใช้งาน</span>
+          </Link>
+
           {isAdmin && (
-            <span className="stat-note">
-              ADMIN/MANAGER {adminAndManagerCount} คน
-            </span>
+            <Link
+              href="/admin/companies"
+              className="bg-white border border-gray-200 text-gray-700 hover:bg-gray-50 hover:border-emerald-300 hover:text-emerald-800 rounded-xl px-3.5 py-2 text-xs sm:text-sm font-medium shadow-xs inline-flex items-center justify-center gap-1.5 transition-colors text-decoration-none"
+            >
+              <Building2 size={15} className="text-emerald-700 shrink-0" />
+              <span className="truncate">จัดการบริษัท</span>
+            </Link>
           )}
+
+          <button
+            type="button"
+            onClick={() => setEditor(emptyCourse(activeCompany))}
+            className={`bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl px-4 py-2.5 text-sm font-semibold shadow-sm flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+              isAdmin ? "col-span-2 sm:col-span-1" : "col-span-1"
+            }`}
+          >
+            <Plus size={17} />
+            <span>สร้างคอร์สใหม่</span>
+          </button>
         </div>
-        <div>
-          <span className="stat-icon circle">
-            <Award />
-          </span>
-          <div>
-            <p>ผ่านการอบรมรวม</p>
-            <b>
-              {totalPassedEnrollments}
-              <small> คอร์ส</small>
-            </b>
+      </div>
+
+      {/* =================================================================
+          2. การ์ดสถิติ 3 ใบ (Compact Stat Cards)
+         ================================================================= */}
+      <div className="grid grid-cols-3 gap-2.5 sm:gap-4 mt-5">
+        {/* Card 1: จำนวนหลักสูตร */}
+        <div className="p-3 sm:p-4 bg-white rounded-2xl border border-gray-100 shadow-xs flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3 min-w-0">
+          <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
+            <BookOpen size={18} />
+          </div>
+          <div className="min-w-0">
+            <p className="text-[11px] sm:text-xs text-gray-500 truncate m-0">
+              {isAdmin ? "หลักสูตรในบริษัทนี้" : "หลักสูตรที่เปิดสอน"}
+            </p>
+            <div className="text-lg sm:text-2xl font-bold text-gray-900 leading-tight mt-0.5">
+              {visibleCourses.length}
+              <span className="text-xs text-gray-500 font-normal ml-1">
+                คอร์ส
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Card 2: จำนวนบทเรียนรวม */}
+        <div className="p-3 sm:p-4 bg-white rounded-2xl border border-gray-100 shadow-xs flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3 min-w-0">
+          <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
+            <Layers size={18} />
+          </div>
+          <div className="min-w-0">
+            <p className="text-[11px] sm:text-xs text-gray-500 truncate m-0">
+              บทเรียนทั้งหมด
+            </p>
+            <div className="text-lg sm:text-2xl font-bold text-gray-900 leading-tight mt-0.5">
+              {totalLessonsCount}
+              <span className="text-xs text-gray-500 font-normal ml-1">
+                บทเรียน
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Card 3: เวลารวมของหลักสูตร */}
+        <div className="p-3 sm:p-4 bg-white rounded-2xl border border-gray-100 shadow-xs flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3 min-w-0">
+          <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
+            <Clock size={18} />
+          </div>
+          <div className="min-w-0">
+            <p className="text-[11px] sm:text-xs text-gray-500 truncate m-0">
+              เวลารวมหลักสูตร
+            </p>
+            <div className="text-lg sm:text-2xl font-bold text-gray-900 leading-tight mt-0.5">
+              {totalDurationMinutes}
+              <span className="text-xs text-gray-500 font-normal ml-1">
+                นาที
+              </span>
+            </div>
           </div>
         </div>
       </div>
 
-      {editor ? (
-        <CreateCourseModal
-          editor={editor}
-          setEditor={setEditor}
-          isAdmin={isAdmin}
-          busy={busy}
-          uploadingIndex={uploadingIndex}
-          uploadStatus={uploadStatus}
-          uploadCoverImage={uploadCoverImage}
-          saveCourse={saveCourse}
-          autoFillCourseTemplate={autoFillCourseTemplate}
-          autoFillQuiz={autoFillQuiz}
-          duplicateLesson={duplicateLesson}
-          handleSingleVideoUpload={handleSingleVideoUpload}
-          handleBatchVideoUpload={handleBatchVideoUpload}
-          detectVideoDuration={detectVideoDuration}
-        />
-      ) : (
-        <section className="admin-course-section">
-          <div className="section-heading">
+      {/* =================================================================
+          3. รายการหลักสูตรทั้งหมด
+         ================================================================= */}
+      <section className="pt-1">
+          {/* Course Toolbar: หัวข้อและช่องค้นหาในแถวเดียวกัน */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mt-6 mb-4">
             <div>
-              <h2>
-                จัดการหลักสูตร <span className="count">{visibleCourses.length}</span>
-              </h2>
-              <p className="muted" style={{ margin: "4px 0 0" }}>
-                จัดการเนื้อหาบทเรียน อัปโหลดคลิปวิดีโอ และตั้งค่าแบบทดสอบท้ายคอร์ส
+              <div className="flex items-center gap-2">
+                <h2 className="text-lg sm:text-xl font-bold text-gray-900 m-0">
+                  รายการหลักสูตรทั้งหมด
+                </h2>
+                <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200/70">
+                  {filteredCourses.length}
+                </span>
+              </div>
+              <p className="text-xs sm:text-sm text-gray-500 mt-0.5 mb-0">
+                คลิกปุ่มแก้ไขหลักสูตรเพื่อจัดการเนื้อหาบทเรียน วิดีโอ และแบบทดสอบ
               </p>
             </div>
+
+            {/* ช่องค้นหาชื่อคอร์ส */}
+            <div className="relative w-full sm:w-72">
+              <Search
+                size={16}
+                className="text-gray-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+              />
+              <input
+                type="search"
+                value={courseSearchQuery}
+                onChange={(e) => setCourseSearchQuery(e.target.value)}
+                placeholder="ค้นหาชื่อคอร์ส หรือหมวดหมู่..."
+                aria-label="ค้นหาชื่อคอร์ส"
+                className="w-full pl-9 pr-8 py-2 bg-white border border-gray-200 rounded-xl text-xs sm:text-sm text-gray-800 placeholder:text-gray-400 focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-500/15 shadow-2xs transition-all"
+              />
+              {courseSearchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setCourseSearchQuery("")}
+                  aria-label="ล้างคำค้นหา"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 p-0.5 rounded-md cursor-pointer"
+                >
+                  <X size={14} />
+                </button>
+              )}
+            </div>
           </div>
-          <div className="admin-course-grid">
-            {visibleCourses.map((c, index) => {
-              const hasFailed = Boolean(failedThumbIds[c.id]);
-              const isPriority = index <= 2;
-              return (
-                <article className="admin-course-card" key={c.id}>
-                  <div className="admin-course-thumb">
-                    {hasFailed ? (
-                      <div className="admin-thumb-fallback" aria-label={c.title}>
-                        <span className="admin-thumb-fallback-badge">{c.company || "AGE"}</span>
-                        <small>{c.company === "ABM" ? "ASIA BIOMASS" : c.company === "AAG+" ? "AGE AUTO GALLERY" : "AGE GROUP"}</small>
-                      </div>
-                    ) : (
-                      <>
-                        {isVideoMedia(getCourseCoverImage(c)) ? (
-                          <video
-                            src={getCourseCoverImage(c)}
-                            autoPlay
-                            muted
-                            loop
-                            playsInline
-                            className="admin-thumb-img"
-                            style={{
-                              width: "100%",
-                              height: "100%",
-                              objectFit: "cover",
-                              display: "block",
-                            }}
-                          />
-                        ) : (
-                          <Image
-                            src={getCourseCoverImage(c)}
-                            alt={c.title}
-                            fill
-                            priority={isPriority}
-                            loading={isPriority ? undefined : "lazy"}
-                            unoptimized={getCourseCoverImage(c).startsWith("http")}
-                            sizes="(max-width: 768px) 100vw, (max-width: 1024px) 50vw, (max-width: 1400px) 33vw, 25vw"
-                            className="admin-thumb-img"
-                            onError={() =>
-                              setFailedThumbIds((prev) => ({
-                                ...prev,
-                                [c.id]: true,
-                              }))
-                            }
-                          />
-                        )}
-                        <span className="admin-thumb-badge">{c.company || "AGE GROUP"}</span>
-                        {c.targetRole && c.targetRole !== "all" && (
-                          <span className="admin-thumb-role-pill">
-                            {`เฉพาะ${getRoleLabel(c.targetRole)}`}
+
+          {/* 4. การ์ดคอร์สเรียน (Course Cards Grid: 1 / 2 / 3 คอลัมน์ พร้อม aspect-video) */}
+          {filteredCourses.length === 0 ? (
+            <div className="bg-white rounded-2xl border border-gray-100 p-10 text-center shadow-2xs">
+              <BookOpen size={34} className="text-gray-300 mx-auto mb-2" />
+              <h3 className="text-base font-bold text-gray-800 m-0">
+                ไม่พบหลักสูตรที่ตรงกับคำค้นหา
+              </h3>
+              <p className="text-xs text-gray-500 mt-1 mb-4">
+                ลองเปลี่ยนคำค้นหา หรือกดปุ่มสร้างคอร์สใหม่เพื่อเพิ่มหลักสูตรในบริษัทนี้
+              </p>
+              {courseSearchQuery ? (
+                <button
+                  type="button"
+                  onClick={() => setCourseSearchQuery("")}
+                  className="px-4 py-2 rounded-xl border border-gray-200 bg-white hover:bg-gray-50 text-xs font-semibold text-gray-700 cursor-pointer"
+                >
+                  แสดงหลักสูตรทั้งหมด
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setEditor(emptyCourse(activeCompany))}
+                  className="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Plus size={15} />
+                  สร้างคอร์สใหม่
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
+              {filteredCourses.map((c, index) => {
+                const hasFailed = Boolean(failedThumbIds[c.id]);
+                const isPriority = index <= 2;
+                const coverSrc = getCourseCoverImage(c);
+
+                return (
+                  <article
+                    key={c.id}
+                    className="bg-white rounded-2xl border border-gray-100 shadow-xs hover:shadow-md hover:border-emerald-200 transition-all overflow-hidden flex flex-row sm:flex-col group"
+                  >
+                    {/* 1. ส่วนรูปภาพหน้าปก (Compact Thumbnail: w-28 บนมือถือ / sm:h-36 บน Desktop) */}
+                    <div className="w-28 sm:w-full h-auto sm:h-36 shrink-0 relative bg-gray-100 overflow-hidden">
+                      {hasFailed ? (
+                        <div
+                          className="w-full h-full min-h-[110px] flex flex-col items-center justify-center bg-gradient-to-br from-emerald-900 to-teal-900 text-white p-2 text-center"
+                          aria-label={c.title}
+                        >
+                          <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-md bg-white/15 mb-0.5">
+                            {c.company || "AGE"}
                           </span>
-                        )}
-                      </>
-                    )}
-                  </div>
-                  <div className="admin-course-body">
-                    <h3 className="admin-course-title" title={c.title}>
-                      {c.title}
-                    </h3>
-                    <div className="admin-course-meta">
-                      <span className={`course-company-pill company-${(c.company || "AGE").toLowerCase().replace("+", "-plus")}`}>
+                          <small className="text-[9px] text-emerald-100 truncate max-w-full">
+                            {c.company === "ABM"
+                              ? "ASIA BIOMASS"
+                              : c.company === "AAG+"
+                                ? "AGE AUTO GALLERY"
+                                : "AGE GROUP"}
+                          </small>
+                        </div>
+                      ) : isVideoMedia(coverSrc) ? (
+                        <video
+                          src={coverSrc}
+                          autoPlay
+                          muted
+                          loop
+                          playsInline
+                          className="w-full h-full object-cover block"
+                        />
+                      ) : (
+                        <Image
+                          src={coverSrc}
+                          alt={c.title}
+                          fill
+                          priority={isPriority}
+                          loading={isPriority ? undefined : "lazy"}
+                          unoptimized={coverSrc.startsWith("http")}
+                          sizes="(max-width: 640px) 120px, (max-width: 1024px) 50vw, 33vw"
+                          className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
+                          onError={() =>
+                            setFailedThumbIds((prev) => ({
+                              ...prev,
+                              [c.id]: true,
+                            }))
+                          }
+                        />
+                      )}
+
+                      {/* ป้ายชื่อบริษัทมุมซ้ายบนของรูป */}
+                      <span className="absolute top-2 left-2 bg-black/60 backdrop-blur-xs text-white text-[10px] font-semibold px-2 py-0.5 rounded-md">
                         {c.company || "AGE"}
                       </span>
-                      <span>{c.lessons.length} บทเรียน</span>
-                      <span className="meta-dot">•</span>
-                      <span>{c.category}</span>
-                      <span className="meta-dot">•</span>
-                      <span>{c.duration} นาที</span>
-                    </div>
-                    <div className="admin-course-actions">
-                      <button
-                        type="button"
-                        className="admin-edit-btn"
-                        onClick={() => setEditor(structuredClone(c))}
-                      >
-                        <Pencil size={15} />
-                        แก้ไขหลักสูตร
-                      </button>
-                      <button
-                        type="button"
-                        className="admin-delete-btn"
-                        aria-label={"ลบ " + c.title}
-                        title={"ลบหลักสูตร " + c.title}
-                        disabled={busy}
-                        onClick={() => removeCourse(c)}
-                      >
-                        <Trash2 size={18} />
-                      </button>
-                    </div>
-                  </div>
-                </article>
-              );
-            })}
-          </div>
-        </section>
-      )}
 
-      <section className="admin-panel">
-        <div className="section-heading">
-          <div>
-            <h2>
-              {isAdmin
-                ? `จัดการผู้ใช้งานและสิทธิ์ระบบ (${users.length})`
-                : `ติดตามผลการเรียนของผู้เข้าอบรม (${learnerUsers.length})`}
-            </h2>
-            <p className="muted" style={{ margin: "4px 0 0" }}>
-              {isAdmin
-                ? "กำหนดสิทธิ์ (Role) สร้างบัญชีผู้ใช้ใหม่ ซิงค์จาก Azure และติดตามผลการเรียนรู้"
-                : "ดูความคืบหน้าการเรียน กำหนดคอร์สเรียนรายบุคคล และส่งออกรายงานผลการอบรม"}
-            </p>
-          </div>
-          <div
-            style={{
-              display: "flex",
-              gap: "8px",
-              flexWrap: "wrap",
-              alignItems: "center",
-            }}
-          >
-            {isAdmin && (
-              <>
-                <button
-                  className="primary small-btn"
-                  onClick={() => setShowAddUser(!showAddUser)}
-                  type="button"
-                >
-                  <UserPlus size={14} />
-                  {showAddUser ? "ปิดฟอร์ม" : "เพิ่มผู้ใช้งาน"}
-                </button>
-                <button
-                  className="secondary small-btn"
-                  onClick={handleSyncUsers}
-                  disabled={syncingUsers || busy}
-                  type="button"
-                >
-                  <RefreshCw size={14} />
-                  {syncingUsers ? "กำลังซิงค์ Azure…" : "ซิงค์ผู้ใช้จาก Azure"}
-                </button>
-              </>
-            )}
-            <button className="secondary small-btn" onClick={exportReport}>
-              {isAdmin ? "ส่งออก CSV" : "ส่งออกรายงานผลการเรียน (CSV)"}
-            </button>
-          </div>
-        </div>
-        {isAdmin && syncStatus && (
-          <p
-            style={{
-              margin: "0 0 16px",
-              padding: "10px 14px",
-              borderRadius: "8px",
-              background: "#eef6ea",
-              color: "#1e4c19",
-              fontSize: "13px",
-              fontWeight: 500,
-              display: "flex",
-              alignItems: "center",
-              gap: "8px",
-            }}
-          >
-            <CheckCircle2 size={16} />
-            <span>{syncStatus}</span>
-          </p>
-        )}
-
-        {isAdmin && showAddUser && (
-          <form
-            onSubmit={handleAddUser}
-            style={{
-              background: "#f7faf5",
-              border: "1px solid #dbe6d5",
-              borderRadius: "10px",
-              padding: "20px",
-              marginBottom: "24px",
-            }}
-          >
-            <h3
-              style={{
-                margin: "0 0 14px",
-                fontSize: "14px",
-                color: "#2d4e24",
-              }}
-            >
-              สร้างผู้ใช้งานใหม่และกำหนดสิทธิ์
-            </h3>
-            <div className="form-row">
-              <label>
-                ชื่อ-นามสกุล
-                <input
-                  required
-                  value={newUserName}
-                  placeholder="เช่น สมชาย ใจดี"
-                  onChange={(e) => setNewUserName(e.target.value)}
-                />
-              </label>
-              <label>
-                อีเมล
-                <input
-                  required
-                  type="email"
-                  value={newUserEmail}
-                  placeholder="user@example.com"
-                  onChange={(e) => setNewUserEmail(e.target.value)}
-                />
-              </label>
-            </div>
-            <div className="form-row">
-              <label>
-                รหัสผ่านเริ่มต้น (อย่างน้อย 10 ตัวอักษร)
-                <input
-                  required
-                  type="password"
-                  minLength={10}
-                  value={newUserPassword}
-                  placeholder="อย่างน้อย 10 ตัวอักษร"
-                  onChange={(e) => setNewUserPassword(e.target.value)}
-                />
-              </label>
-              <label>
-                สิทธิ์การใช้งาน (Role)
-                <select
-                  value={newUserRole}
-                  onChange={(e) => setNewUserRole(e.target.value as Role)}
-                >
-                  <option value="employee">
-                    {ROLE_LABELS.employee} (Employee)
-                  </option>
-                  <option value="manager">
-                    {ROLE_LABELS.manager} (Manager)
-                  </option>
-                  <option value="admin">{ROLE_LABELS.admin} (Admin)</option>
-                </select>
-              </label>
-            </div>
-            <div
-              style={{
-                display: "flex",
-                gap: "10px",
-                marginTop: "8px",
-              }}
-            >
-              <button className="primary small-btn" disabled={busy}>
-                {busy ? "กำลังสร้าง…" : "บันทึกผู้ใช้งาน"}
-              </button>
-              <button
-                type="button"
-                className="text-button"
-                onClick={() => setShowAddUser(false)}
-              >
-                ยกเลิก
-              </button>
-            </div>
-          </form>
-        )}
-
-        <div
-          style={{
-            display: "flex",
-            gap: "10px",
-            alignItems: "center",
-            flexWrap: "wrap",
-            marginBottom: "16px",
-          }}
-        >
-          <div
-            className="search"
-            style={{
-              flex: "1 1 280px",
-              margin: 0,
-              position: "relative",
-              display: "flex",
-              alignItems: "center",
-            }}
-          >
-            <Search size={16} />
-            <input
-              type="search"
-              value={userSearchQuery}
-              onChange={(e) => setUserSearchQuery(e.target.value)}
-              placeholder={
-                isAdmin
-                  ? "ค้นหารายชื่อ อีเมล หรือแผนก..."
-                  : "ค้นหารายชื่อผู้เข้าอบรม อีเมล หรือแผนก..."
-              }
-              aria-label="ค้นหารายชื่อหรืออีเมลผู้ใช้งาน"
-              style={{ paddingRight: userSearchQuery ? "32px" : undefined }}
-            />
-            {userSearchQuery && (
-              <button
-                type="button"
-                className="icon-button"
-                onClick={() => setUserSearchQuery("")}
-                aria-label="ล้างคำค้นหา"
-                style={{
-                  position: "absolute",
-                  right: "8px",
-                  padding: "4px",
-                  height: "auto",
-                  width: "auto",
-                }}
-              >
-                <X size={14} />
-              </button>
-            )}
-          </div>
-          {isAdmin && (
-            <select
-              value={userRoleFilter}
-              onChange={(e) =>
-                setUserRoleFilter(e.target.value as "all" | Role)
-              }
-              aria-label="กรองตามสิทธิ์ผู้ใช้งาน"
-              style={{
-                margin: 0,
-                width: "auto",
-                minWidth: "160px",
-                padding: "9px 12px",
-                fontSize: "13px",
-              }}
-            >
-              <option value="all">ทุกสิทธิ์ ({users.length})</option>
-              <option value="admin">
-                {ROLE_LABELS.admin} (
-                {users.filter((u) => normalizeRole(u.role) === "admin").length})
-              </option>
-              <option value="manager">
-                {ROLE_LABELS.manager} (
-                {
-                  users.filter((u) => normalizeRole(u.role) === "manager")
-                    .length
-                }
-                )
-              </option>
-              <option value="employee">
-                {ROLE_LABELS.employee} (
-                {
-                  users.filter((u) => normalizeRole(u.role) === "employee")
-                    .length
-                }
-                )
-              </option>
-            </select>
-          )}
-          {(userSearchQuery || (isAdmin && userRoleFilter !== "all")) && (
-            <span className="muted" style={{ fontSize: "13px" }}>
-              พบ {visibleUsers.length} จาก{" "}
-              {isAdmin ? users.length : learnerUsers.length} รายการ
-            </span>
-          )}
-        </div>
-
-        <div className="user-table-card">
-          <div className="overflow-x-auto">
-            <table className="user-management-table">
-            <thead>
-              <tr>
-                <th>{isAdmin ? "ชื่อ / อีเมล" : "ผู้เข้าอบรม / อีเมล"}</th>
-                {isAdmin && <th>สิทธิ์ (Role)</th>}
-                <th>{isAdmin ? "คอร์สที่เข้าถึง" : "คอร์สที่มอบหมาย"}</th>
-                {!isAdmin && <th>กำลังเรียน</th>}
-                <th>คอร์สที่ผ่าน</th>
-                {isAdmin && (
-                  <th style={{ width: "60px", textAlign: "center" }}>ลบ</th>
-                )}
-              </tr>
-            </thead>
-            <tbody>
-              {visibleUsers.length === 0 ? (
-                <tr>
-                  <td
-                    colSpan={isAdmin ? 5 : 4}
-                    style={{
-                      textAlign: "center",
-                      padding: "36px 16px",
-                      color: "#64748b",
-                    }}
-                  >
-                    <Users size={32} style={{ margin: "0 auto 8px", color: "#94a3b8" }} />
-                    <div style={{ fontWeight: 600, fontSize: "14px", color: "#334155" }}>
-                      {isAdmin
-                        ? "ไม่พบผู้ใช้งานที่ตรงกับคำค้นหา"
-                        : "ไม่พบข้อมูลผู้เข้าอบรมที่ตรงกับคำค้นหา"}
-                    </div>
-                    <small style={{ color: "#94a3b8" }}>
-                      ลองเปลี่ยนคำค้นหา หรือรีเซ็ตตัวกรองสิทธิ์
-                    </small>
-                  </td>
-                </tr>
-              ) : (
-                paginatedUsers.map((u) => {
-                  const normRole = normalizeRole(u.role);
-                  const passedCount = u.progress.filter(
-                    (p) =>
-                      p.passed && courses.some((c) => c.id === p.courseId),
-                  ).length;
-                  const inProgressCount = u.progress.filter(
-                    (p) =>
-                      !p.passed &&
-                      ((p.completed && p.completed.length > 0) ||
-                        (p.videoProgress && p.videoProgress.length > 0)) &&
-                      courses.some((c) => c.id === p.courseId),
-                  ).length;
-
-                  return (
-                    <tr key={u.id}>
-                      <td>
-                        <div className="user-table-user-info">
-                          <b>{u.name}</b>
-                          <small>{u.email}</small>
-                          {(u.department || u.jobTitle) && (
-                            <span className="user-department-tag">
-                              {[u.jobTitle, u.department]
-                                .filter(Boolean)
-                                .join(" · ")}
-                            </span>
-                          )}
-                        </div>
-                      </td>
-                      {isAdmin && (
-                        <td>
-                          <select
-                            value={normRole}
-                            disabled={
-                              busy || (user ? u.id === user.id : false)
-                            }
-                            title={
-                              user && u.id === user.id
-                                ? "ไม่สามารถเปลี่ยนสิทธิ์ของตนเองได้"
-                                : "เลือกสิทธิ์ผู้ใช้งาน"
-                            }
-                            className={`user-role-select ${
-                              normRole === "admin"
-                                ? "role-admin"
-                                : normRole === "manager"
-                                  ? "role-manager"
-                                  : "role-employee"
-                            }`}
-                            onChange={(e) =>
-                              handleRoleChange(u.id, e.target.value as Role)
-                            }
-                          >
-                            <option value="employee">
-                              {ROLE_LABELS.employee}
-                            </option>
-                            <option value="manager">
-                              {ROLE_LABELS.manager}
-                            </option>
-                            <option value="admin">{ROLE_LABELS.admin}</option>
-                          </select>
-                        </td>
-                      )}
-                      <td>
-                        {canManageCourses(normRole) ? (
-                          <span className="course-perm-badge-managed">
-                            <Sparkles size={11} /> ทุกคอร์ส
-                          </span>
-                        ) : (
-                          <button
-                            type="button"
-                            className="course-perm-outline-btn"
-                            onClick={() => openCoursePermModal(u)}
-                            title="กำหนดว่าผู้ใช้นี้เข้าเรียนคอร์สใดได้บ้าง"
-                          >
-                            <SlidersHorizontal size={12} />
-                            <span>
-                              {!u.assignedCourses ||
-                              u.assignedCourses.includes("all")
-                                ? "ทุกคอร์ส"
-                                : `${u.assignedCourses.length} คอร์ส`}
-                            </span>
-                          </button>
-                        )}
-                      </td>
-                      {!isAdmin && (
-                        <td>
-                          <span className="course-perm-badge specific">
-                            {inProgressCount} คอร์ส
-                          </span>
-                        </td>
-                      )}
-                      <td>
-                        <span
-                          className={
-                            "course-perm-badge " +
-                            (passedCount > 0 ? "all" : "none")
-                          }
-                          style={
-                            passedCount === 0
-                              ? {
-                                  background: "#f1f5f9",
-                                  color: "#64748b",
-                                  borderColor: "#e2e8e0",
-                                }
-                              : undefined
-                          }
-                        >
-                          {passedCount} คอร์ส
+                      {/* ป้ายสิทธิ์เป้าหมาย (ถ้ามี) */}
+                      {c.targetRole && c.targetRole !== "all" && (
+                        <span className="absolute bottom-2 left-2 sm:bottom-auto sm:top-2 sm:left-auto sm:right-2 px-1.5 py-0.5 rounded-md text-[9px] font-bold bg-amber-400/95 text-slate-950 shadow-2xs">
+                          {`เฉพาะ${getRoleLabel(c.targetRole)}`}
                         </span>
-                      </td>
-                      {isAdmin && (
-                        <td style={{ textAlign: "center" }}>
-                          <button
-                            type="button"
-                            className="icon-button danger"
-                            disabled={
-                              busy || (user ? u.id === user.id : false)
-                            }
-                            title={
-                              user && u.id === user.id
-                                ? "ไม่สามารถลบบัญชีของตนเองได้"
-                                : `ลบผู้ใช้งาน ${u.name}`
-                            }
-                            aria-label={`ลบผู้ใช้งาน ${u.name}`}
-                            onClick={() => handleDeleteUser(u)}
-                          >
-                            <Trash2 size={16} />
-                          </button>
-                        </td>
                       )}
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
+                    </div>
 
-        {/* Pagination Footer */}
-        <div className="pagination-footer">
-          <div className="pagination-left">
-            <div className="pagination-per-page-box">
-              <span>แสดงแถวละ:</span>
-              <select
-                value={itemsPerPage}
-                onChange={(e) => {
-                  const val =
-                    e.target.value === "all"
-                      ? "all"
-                      : Number(e.target.value);
-                  setItemsPerPage(val);
-                  setCurrentPage(1);
-                }}
-                className="pagination-select"
-              >
-                <option value={10}>10 รายการ</option>
-                <option value={50}>50 รายการ</option>
-                <option value={100}>100 รายการ</option>
-                <option value="all">ทั้งหมด ({totalItems})</option>
-              </select>
-            </div>
+                    {/* 2. ส่วนข้อมูลคอร์ส และ ปุ่มจัดการ (Content Area & Compact Action Bar) */}
+                    <div className="p-3 sm:p-4 flex-1 flex flex-col justify-between min-w-0">
+                      <div>
+                        {/* หมวดหมู่ */}
+                        <span className="inline-block text-[10px] font-medium text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full w-fit">
+                          {c.category}
+                        </span>
 
-            <div className="pagination-summary">
-              {totalItems === 0 ? (
-                "ไม่พบรายการ"
-              ) : (
-                <>
-                  แสดง <b>{startIndex + 1}–{endIndex}</b> จาก{" "}
-                  <b>{totalItems.toLocaleString()}</b> รายการ
-                </>
-              )}
-            </div>
-          </div>
+                        {/* ชื่อหลักสูตร */}
+                        <h3
+                          className="text-sm sm:text-base font-bold text-gray-900 line-clamp-2 mt-1 leading-snug m-0 group-hover:text-emerald-800 transition-colors"
+                          title={c.title}
+                        >
+                          {c.title}
+                        </h3>
 
-          {totalPages > 1 && (
-            <div className="pagination-controls">
-              <button
-                type="button"
-                className="pagination-btn"
-                disabled={safePage <= 1}
-                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                title="หน้าก่อนหน้า"
-                aria-label="หน้าก่อนหน้า"
-              >
-                <ChevronLeft size={14} />
-                <span>ก่อนหน้า</span>
-              </button>
+                        {/* ข้อมูลย่อย (บทเรียน / เวลา) */}
+                        <div className="text-[11px] sm:text-xs text-gray-500 flex items-center gap-2 mt-1.5">
+                          <span className="inline-flex items-center gap-1">
+                            <Layers size={12} className="text-gray-400" />
+                            {c.lessons.length} บทเรียน
+                          </span>
+                          <span>•</span>
+                          <span className="inline-flex items-center gap-1">
+                            <Clock size={12} className="text-gray-400" />
+                            {c.duration} นาที
+                          </span>
+                        </div>
+                      </div>
 
-              <div className="pagination-pages">
-                {getPageNumbers().map((pageItem, idx) =>
-                  typeof pageItem === "number" ? (
-                    <button
-                      key={pageItem}
-                      type="button"
-                      className={`pagination-page-number ${
-                        pageItem === safePage ? "active" : ""
-                      }`}
-                      onClick={() => setCurrentPage(pageItem)}
-                      aria-current={pageItem === safePage ? "page" : undefined}
-                    >
-                      {pageItem}
-                    </button>
-                  ) : (
-                    <span key={`dots-${idx}`} className="pagination-dots">
-                      …
-                    </span>
-                  ),
-                )}
-              </div>
+                      {/* 3. ส่วนปุ่มจัดการ (Compact Action Bar) */}
+                      <div className="flex items-center gap-2 mt-3 pt-2.5 border-t border-gray-100">
+                        <button
+                          type="button"
+                          onClick={() => setEditor(structuredClone(c))}
+                          className="flex-1 bg-emerald-50 hover:bg-emerald-600 text-emerald-700 hover:text-white text-xs font-semibold py-1.5 px-3 rounded-lg transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <Pencil size={13} />
+                          <span>แก้ไขหลักสูตร</span>
+                        </button>
 
-              <button
-                type="button"
-                className="pagination-btn"
-                disabled={safePage >= totalPages}
-                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                title="หน้าถัดไป"
-                aria-label="หน้าถัดไป"
-              >
-                <span>ถัดไป</span>
-                <ChevronRight size={14} />
-              </button>
+                        <button
+                          type="button"
+                          aria-label={"ลบ " + c.title}
+                          title={"ลบหลักสูตร " + c.title}
+                          disabled={busy}
+                          onClick={() => removeCourse(c)}
+                          className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors shrink-0 cursor-pointer"
+                        >
+                          <Trash2 size={15} />
+                        </button>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
             </div>
           )}
-        </div>
-      </div>
-      </section>
-    </>
+        </section>
+    </div>
   );
 }

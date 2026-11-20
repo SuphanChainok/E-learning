@@ -7,13 +7,27 @@ export function normalizeProgress(
   progress: Progress,
 ): Progress {
   const completed = course.lessons
-    .filter((lesson) =>
-      lesson.videoUrl
-        ? (progress.videoProgress?.find((video) => video.lessonId === lesson.id)
+    .filter((lesson) => {
+      const isVideoLesson = lesson.type !== "pdf" && Boolean(lesson.videoUrl);
+      const isPdfLesson =
+        lesson.type === "pdf" || (!lesson.videoUrl && Boolean(lesson.pdfUrl));
+      if (isVideoLesson) {
+        return (
+          (progress.videoProgress?.find((video) => video.lessonId === lesson.id)
             ?.maxWatchedTime ?? 0) >=
           (lesson.videoDurationSeconds ?? lesson.minutes * 60)
-        : progress.completed.includes(lesson.id),
-    )
+        );
+      }
+      if (isPdfLesson) {
+        const pdf = progress.pdfProgress?.find((p) => p.lessonId === lesson.id);
+        return (
+          progress.completed.includes(lesson.id) ||
+          pdf?.completed === true ||
+          (pdf?.progressPercent ?? 0) >= 100
+        );
+      }
+      return progress.completed.includes(lesson.id);
+    })
     .map((lesson) => lesson.id);
   const allCompleted =
     course.lessons.length > 0 && completed.length === course.lessons.length;
@@ -30,17 +44,37 @@ export function courseProgress(course: PublicCourse, progress?: Progress) {
   let watched = 0;
   let complete = course.lessons.length > 0;
   for (const lesson of course.lessons) {
-    const duration = lesson.videoDurationSeconds ?? lesson.minutes * 60;
+    const isVideoLesson = lesson.type !== "pdf" && Boolean(lesson.videoUrl);
+    const isPdfLesson =
+      lesson.type === "pdf" || (!lesson.videoUrl && Boolean(lesson.pdfUrl));
+    const duration = isVideoLesson
+      ? (lesson.videoDurationSeconds ?? lesson.minutes * 60)
+      : lesson.minutes * 60;
     const video = progress?.videoProgress?.find(
       (v) => v.lessonId === lesson.id,
     );
-    const done = lesson.videoUrl
+    const pdf = progress?.pdfProgress?.find((p) => p.lessonId === lesson.id);
+    const done = isVideoLesson
       ? (video?.maxWatchedTime ?? 0) >= duration
-      : progress?.completed.includes(lesson.id) === true;
+      : isPdfLesson
+        ? progress?.completed.includes(lesson.id) === true ||
+          pdf?.completed === true ||
+          (pdf?.progressPercent ?? 0) >= 100
+        : progress?.completed.includes(lesson.id) === true;
     total += duration;
     watched += done
       ? duration
-      : Math.min(duration, Math.max(0, video?.maxWatchedTime ?? 0));
+      : isVideoLesson
+        ? Math.min(duration, Math.max(0, video?.maxWatchedTime ?? 0))
+        : isPdfLesson && pdf
+          ? Math.min(
+            duration,
+            Math.round(
+              (duration * Math.min(99, Math.max(0, pdf.progressPercent))) /
+              100,
+            ),
+          )
+          : 0;
     complete = complete && done;
   }
   return {

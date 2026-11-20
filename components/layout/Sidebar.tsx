@@ -1,6 +1,8 @@
 "use client";
 import { useState, useEffect } from "react";
 import Image from "next/image";
+import Link from "next/link";
+import { usePathname } from "next/navigation";
 import type { LucideIcon } from "lucide-react";
 import {
   Plus,
@@ -11,6 +13,8 @@ import {
   ChevronDown,
   Building2,
   Users,
+  BookOpen,
+  BarChart3,
 } from "lucide-react";
 import {
   type PublicUser,
@@ -60,8 +64,18 @@ export default function Sidebar({
   const isCollapsed = propIsCollapsed !== undefined ? propIsCollapsed : internalCollapsed;
   const toggleCollapse = onToggleCollapse || (() => setInternalCollapsed((prev) => !prev));
 
+  const pathname = usePathname() || "/";
+  const isInAdminRoute = pathname.startsWith("/admin") || view === "admin";
+  const isCoursesRoute =
+    pathname === "/admin/courses" ||
+    pathname === "/admin" ||
+    (pathname === "/" && view === "admin");
+  const isCompaniesRoute = pathname.startsWith("/admin/companies");
+  const isUsersRoute = pathname.startsWith("/admin/users");
+  const isReportsRoute = pathname.startsWith("/admin/reports");
+
   // State ควบคุมการกางเมนูย่อยของ "จัดการระบบ" (Submenu/Accordion)
-  const [isAdminSubmenuOpen, setIsAdminSubmenuOpen] = useState(view === "admin");
+  const [isAdminSubmenuOpen, setIsAdminSubmenuOpen] = useState(isInAdminRoute);
 
   const roleKey = normalizeRole(user.role);
   const { activeCompany, companyInfo } = useCompany();
@@ -71,12 +85,12 @@ export default function Sidebar({
     setLogoFailed(false);
   }, [activeCompany]);
 
-  // หากเปลี่ยนหน้าเป็น admin ให้กางเมนูย่อยอัตโนมัติ
+  // หากอยู่ในหน้า /admin/* หรือ view === "admin" ให้กางเมนูย่อยอัตโนมัติ
   useEffect(() => {
-    if (view === "admin") {
+    if (isInAdminRoute) {
       setIsAdminSubmenuOpen(true);
     }
-  }, [view]);
+  }, [isInAdminRoute]);
 
   return (
     <>
@@ -163,7 +177,10 @@ export default function Sidebar({
         {/* เมนูนำทาง (Nav Items) */}
         <nav className="space-y-1.5">
           {nav.map(([key, Icon, title]) => {
-            const isActive = view === key && !editor;
+            const isActive =
+              key === "admin"
+                ? isInAdminRoute
+                : !pathname.startsWith("/admin") && view === key && !editor;
 
             // ========================================================
             // กรณีเป็นเมนู "จัดการระบบ" (key === "admin") -> แสดงแบบ Submenu / Accordion
@@ -176,7 +193,7 @@ export default function Sidebar({
                     type="button"
                     onClick={() => {
                       if (isCollapsed) {
-                        navigate("admin");
+                        window.location.href = "/admin/courses";
                         setMobile(false);
                       } else {
                         setIsAdminSubmenuOpen((prev) => !prev);
@@ -206,46 +223,61 @@ export default function Sidebar({
                     )}
                   </button>
 
-                  {/* Floating Dropdown / Tooltip เมื่อ Sidebar ถูกย่อ (Collapsed) - อยู่ระดับเดียวกับ Parent Button */}
+                  {/* Floating Dropdown / Tooltip เมื่อ Sidebar ถูกย่อ (Collapsed) */}
                   {isCollapsed && (
                     <div className="absolute left-full top-0 ml-3 hidden group-hover:block z-[80] pointer-events-auto">
                       <div className="bg-white rounded-2xl shadow-xl border border-slate-100 p-2 w-52 text-left animate-in fade-in zoom-in-95 duration-150">
                         <div className="px-2.5 py-1 text-[11px] font-bold text-slate-400 uppercase tracking-wider border-b border-slate-100 mb-1">
                           {title}
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            openCreateCourseModal();
-                            setMobile(false);
-                          }}
-                          className="w-full flex items-center gap-2 px-2.5 py-2 text-xs font-medium text-slate-700 hover:text-emerald-800 hover:bg-emerald-50 rounded-xl transition cursor-pointer"
+                        <Link
+                          href="/admin/courses"
+                          onClick={() => setMobile(false)}
+                          className={`w-full flex items-center gap-2 px-2.5 py-2 text-xs font-medium rounded-xl transition text-decoration-none ${
+                            isCoursesRoute
+                              ? "text-emerald-800 bg-emerald-50 font-bold"
+                              : "text-slate-700 hover:text-emerald-800 hover:bg-emerald-50"
+                          }`}
                         >
-                          <Plus size={14} className="text-emerald-600 shrink-0" />
-                          <span className="truncate">เพิ่มคอร์สใหม่</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            window.location.href = "/admin/companies";
-                            setMobile(false);
-                          }}
-                          className="w-full flex items-center gap-2 px-2.5 py-2 text-xs font-medium text-slate-700 hover:text-emerald-800 hover:bg-emerald-50 rounded-xl transition cursor-pointer"
+                          <BookOpen size={14} className="text-emerald-600 shrink-0" />
+                          <span className="truncate">จัดการหลักสูตร</span>
+                        </Link>
+                        <Link
+                          href="/admin/companies"
+                          onClick={() => setMobile(false)}
+                          className={`w-full flex items-center gap-2 px-2.5 py-2 text-xs font-medium rounded-xl transition text-decoration-none ${
+                            isCompaniesRoute
+                              ? "text-emerald-800 bg-emerald-50 font-bold"
+                              : "text-slate-700 hover:text-emerald-800 hover:bg-emerald-50"
+                          }`}
                         >
                           <Building2 size={14} className="text-emerald-600 shrink-0" />
                           <span className="truncate">จัดการบริษัท</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            navigate("admin");
-                            setMobile(false);
-                          }}
-                          className="w-full flex items-center gap-2 px-2.5 py-2 text-xs font-medium text-slate-700 hover:text-emerald-800 hover:bg-emerald-50 rounded-xl transition cursor-pointer"
+                        </Link>
+                        <Link
+                          href="/admin/users"
+                          onClick={() => setMobile(false)}
+                          className={`w-full flex items-center gap-2 px-2.5 py-2 text-xs font-medium rounded-xl transition text-decoration-none ${
+                            isUsersRoute
+                              ? "text-emerald-800 bg-emerald-50 font-bold"
+                              : "text-slate-700 hover:text-emerald-800 hover:bg-emerald-50"
+                          }`}
                         >
                           <Users size={14} className="text-emerald-600 shrink-0" />
                           <span className="truncate">รายชื่อผู้ใช้งาน</span>
-                        </button>
+                        </Link>
+                        <Link
+                          href="/admin/reports"
+                          onClick={() => setMobile(false)}
+                          className={`w-full flex items-center gap-2 px-2.5 py-2 text-xs font-medium rounded-xl transition text-decoration-none ${
+                            isReportsRoute
+                              ? "text-emerald-800 bg-emerald-50 font-bold"
+                              : "text-slate-700 hover:text-emerald-800 hover:bg-emerald-50"
+                          }`}
+                        >
+                          <BarChart3 size={14} className="text-emerald-600 shrink-0" />
+                          <span className="truncate">รายงานผู้เรียน</span>
+                        </Link>
                       </div>
                     </div>
                   )}
@@ -255,56 +287,98 @@ export default function Sidebar({
                     <div
                       className={`overflow-hidden transition-all duration-300 ease-in-out ${
                         isAdminSubmenuOpen
-                          ? "max-h-48 opacity-100 mt-1"
+                          ? "max-h-72 opacity-100 mt-1"
                           : "max-h-0 opacity-0 pointer-events-none"
                       }`}
                     >
                       <div className="space-y-0.5 pl-2.5 mt-0.5 relative before:absolute before:left-3.5 before:top-1.5 before:bottom-1.5 before:w-px before:bg-slate-200">
-                        {/* เมนูย่อย 1: เพิ่มคอร์ส */}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            openCreateCourseModal();
-                            setMobile(false);
-                          }}
-                          className="w-full flex items-center gap-2 pl-3.5 pr-1.5 py-1.5 text-xs font-medium text-slate-600 hover:text-emerald-800 hover:bg-emerald-50/70 rounded-xl transition text-left cursor-pointer group min-w-0 overflow-hidden"
-                          title="เพิ่มคอร์สใหม่"
+                        {/* เมนูย่อย 1: จัดการหลักสูตร / เพิ่มคอร์สใหม่ (/admin/courses) */}
+                        <Link
+                          href="/admin/courses"
+                          onClick={() => setMobile(false)}
+                          className={`w-full flex items-center gap-2 pl-3.5 pr-1.5 py-1.5 text-xs font-medium rounded-xl transition text-left cursor-pointer group min-w-0 overflow-hidden text-decoration-none ${
+                            isCoursesRoute
+                              ? "text-emerald-800 bg-emerald-50/80 font-bold"
+                              : "text-slate-600 hover:text-emerald-800 hover:bg-emerald-50/70"
+                          }`}
+                          title="จัดการหลักสูตร"
                         >
-                          <Plus size={14} className="text-slate-400 group-hover:text-emerald-600 shrink-0" />
-                          <span className="truncate min-w-0 flex-1">เพิ่มคอร์สใหม่</span>
-                        </button>
+                          <BookOpen
+                            size={14}
+                            className={`shrink-0 ${
+                              isCoursesRoute
+                                ? "text-emerald-700"
+                                : "text-slate-400 group-hover:text-emerald-600"
+                            }`}
+                          />
+                          <span className="truncate min-w-0 flex-1">จัดการหลักสูตร</span>
+                        </Link>
 
-                        {/* เมนูย่อย 2: จัดการบริษัท */}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            window.location.href = "/admin/companies";
-                            setMobile(false);
-                          }}
-                          className="w-full flex items-center gap-2 pl-3.5 pr-1.5 py-1.5 text-xs font-medium text-slate-600 hover:text-emerald-800 hover:bg-emerald-50/70 rounded-xl transition text-left cursor-pointer group min-w-0 overflow-hidden"
+                        {/* เมนูย่อย 2: จัดการบริษัท (/admin/companies) */}
+                        <Link
+                          href="/admin/companies"
+                          onClick={() => setMobile(false)}
+                          className={`w-full flex items-center gap-2 pl-3.5 pr-1.5 py-1.5 text-xs font-medium rounded-xl transition text-left cursor-pointer group min-w-0 overflow-hidden text-decoration-none ${
+                            isCompaniesRoute
+                              ? "text-emerald-800 bg-emerald-50/80 font-bold"
+                              : "text-slate-600 hover:text-emerald-800 hover:bg-emerald-50/70"
+                          }`}
                           title="จัดการบริษัท"
                         >
-                          <Building2 size={14} className="text-slate-400 group-hover:text-emerald-600 shrink-0" />
+                          <Building2
+                            size={14}
+                            className={`shrink-0 ${
+                              isCompaniesRoute
+                                ? "text-emerald-700"
+                                : "text-slate-400 group-hover:text-emerald-600"
+                            }`}
+                          />
                           <span className="truncate min-w-0 flex-1">จัดการบริษัท</span>
-                        </button>
+                        </Link>
 
-                        {/* เมนูย่อย 3: ตารางรายชื่อผู้ใช้งาน */}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            navigate("admin");
-                            setMobile(false);
-                          }}
-                          className={`w-full flex items-center gap-2 pl-3.5 pr-1.5 py-1.5 text-xs font-medium rounded-xl transition text-left cursor-pointer group min-w-0 overflow-hidden ${
-                            view === "admin" && !editor
+                        {/* เมนูย่อย 3: รายชื่อผู้ใช้งาน (/admin/users) */}
+                        <Link
+                          href="/admin/users"
+                          onClick={() => setMobile(false)}
+                          className={`w-full flex items-center gap-2 pl-3.5 pr-1.5 py-1.5 text-xs font-medium rounded-xl transition text-left cursor-pointer group min-w-0 overflow-hidden text-decoration-none ${
+                            isUsersRoute
                               ? "text-emerald-800 bg-emerald-50/80 font-bold"
                               : "text-slate-600 hover:text-emerald-800 hover:bg-emerald-50/70"
                           }`}
                           title="รายชื่อผู้ใช้งาน"
                         >
-                          <Users size={14} className="text-slate-400 group-hover:text-emerald-600 shrink-0" />
+                          <Users
+                            size={14}
+                            className={`shrink-0 ${
+                              isUsersRoute
+                                ? "text-emerald-700"
+                                : "text-slate-400 group-hover:text-emerald-600"
+                            }`}
+                          />
                           <span className="truncate min-w-0 flex-1">รายชื่อผู้ใช้งาน</span>
-                        </button>
+                        </Link>
+
+                        {/* เมนูย่อย 4: รายงานผู้เรียน (/admin/reports) */}
+                        <Link
+                          href="/admin/reports"
+                          onClick={() => setMobile(false)}
+                          className={`w-full flex items-center gap-2 pl-3.5 pr-1.5 py-1.5 text-xs font-medium rounded-xl transition text-left cursor-pointer group min-w-0 overflow-hidden text-decoration-none ${
+                            isReportsRoute
+                              ? "text-emerald-800 bg-emerald-50/80 font-bold"
+                              : "text-slate-600 hover:text-emerald-800 hover:bg-emerald-50/70"
+                          }`}
+                          title="รายงานผู้เรียน"
+                        >
+                          <BarChart3
+                            size={14}
+                            className={`shrink-0 ${
+                              isReportsRoute
+                                ? "text-emerald-700"
+                                : "text-slate-400 group-hover:text-emerald-600"
+                            }`}
+                          />
+                          <span className="truncate min-w-0 flex-1">รายงานผู้เรียน</span>
+                        </Link>
                       </div>
                     </div>
                   )}
@@ -322,7 +396,11 @@ export default function Sidebar({
                   isActive ? "active" : ""
                 } ${isCollapsed ? "justify-center px-0 py-2.5" : "px-3 py-2.5"}`}
                 onClick={() => {
-                  navigate(key);
+                  if (pathname.startsWith("/admin")) {
+                    window.location.href = key === "dashboard" ? "/" : `/?view=${key}`;
+                  } else {
+                    navigate(key);
+                  }
                   setMobile(false);
                 }}
               >

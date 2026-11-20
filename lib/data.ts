@@ -535,6 +535,17 @@ const sourceCourses: Course[] = [
 export const courses: Course[] = sourceCourses.map(asVideoCourse);
 
 export function publicCourse(course: Course): PublicCourse {
-  const { quiz, ...rest } = course;
-  return { ...rest, quiz: { question: quiz.question, options: quiz.options } };
+  const { quiz, quizzes, ...rest } = course;
+  return {
+    ...rest,
+    quiz: { question: quiz.question, options: quiz.options },
+    ...(Array.isArray(quizzes)
+      ? {
+          quizzes: quizzes.map((q) => ({
+            question: q.question,
+            options: q.options,
+          })),
+        }
+      : {}),
+  };
 }

@@ -117,22 +117,25 @@ export async function GET() {
       try {
         const db = await database();
         const docs = await db.collection("companies").find({}).toArray();
-        customCompanies = docs.map((doc: any) => ({
-          id: doc.id,
-          name: doc.name,
-          shortName: doc.shortName || doc.name,
-          badge: doc.badge || doc.id,
-          desc: doc.desc || "",
-          logo: doc.logo || doc.logoUrl || "",
-          logoUrl: doc.logoUrl || doc.logo || "",
-          banner: doc.banner || doc.bannerUrl || "",
-          bannerUrl: doc.bannerUrl || doc.banner || "",
-          borderActive: doc.borderActive || "border-emerald-600 ring-2 ring-emerald-600/30",
-          bgActive: doc.bgActive || "bg-emerald-50/40",
-          themeColor: doc.themeColor || "emerald",
-          primaryColor: doc.primaryColor || "#005B36",
-          createdAt: doc.createdAt || new Date().toISOString(),
-        }));
+        customCompanies = docs.map((doc: any) => {
+          const normId = normalizeCompanyCode(doc.id);
+          return {
+            id: normId || doc.id,
+            name: doc.name,
+            shortName: doc.shortName || doc.name,
+            badge: normalizeCompanyCode(doc.badge || normId) || doc.id,
+            desc: doc.desc || "",
+            logo: doc.logo || doc.logoUrl || "",
+            logoUrl: doc.logoUrl || doc.logo || "",
+            banner: doc.banner || doc.bannerUrl || "",
+            bannerUrl: doc.bannerUrl || doc.banner || "",
+            borderActive: doc.borderActive || "border-emerald-600 ring-2 ring-emerald-600/30",
+            bgActive: doc.bgActive || "bg-emerald-50/40",
+            themeColor: doc.themeColor || "emerald",
+            primaryColor: doc.primaryColor || "#005B36",
+            createdAt: doc.createdAt || new Date().toISOString(),
+          };
+        });
       } catch {
         // Fallback to globals
       }

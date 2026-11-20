@@ -115,6 +115,7 @@ export interface DashboardViewProps {
   minutes: number;
   category: string;
   setCategory: (cat: string) => void;
+  dynamicCategories?: string[];
   setQuery: (q: string) => void;
   percent: (c: PublicCourse) => number;
   openCourse: (c: PublicCourse, lessonIndex?: number) => void;
@@ -130,12 +131,35 @@ export default function DashboardView({
   minutes,
   category,
   setCategory,
+  dynamicCategories,
   setQuery,
   percent,
   openCourse,
   navigate,
 }: DashboardViewProps) {
   const { companyInfo, activeCompany } = useCompany();
+  const [fetchedCategories, setFetchedCategories] = useState<string[]>([]);
+
+  useEffect(() => {
+    if (dynamicCategories && dynamicCategories.length > 0) return;
+    let cancelled = false;
+    const url = activeCompany
+      ? `/api/categories?company=${encodeURIComponent(activeCompany)}`
+      : "/api/categories";
+    fetch(url, { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled || !data?.ok) return;
+        const names: string[] = Array.isArray(data.names)
+          ? data.names.map(String).filter(Boolean)
+          : [];
+        setFetchedCategories(names);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeCompany, dynamicCategories]);
 
   // Sort courses with the latest created courses first
   const companyCourses = useMemo(() => {
@@ -156,13 +180,30 @@ export default function DashboardView({
 
   const featuredCourse = ongoing[0] || companyCourses[0] || null;
 
-  // Derive categories dynamically from the active company's actual courses
-  const companyCategories = [
-    "ทั้งหมด",
-    ...Array.from(
-      new Set(companyCourses.map((c) => c.category).filter(Boolean)),
-    ),
-  ];
+  // รวมรายชื่อหมวดหมู่แบบ Dynamic จาก GET /api/categories และหมวดหมู่ที่มีอยู่ในคอร์สจริง พร้อมจำนวนคอร์ส
+  const companyCategories = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const course of companyCourses) {
+      const cat = (course.category || "").trim();
+      if (cat && cat !== "ทั้งหมด") {
+        counts.set(cat, (counts.get(cat) || 0) + 1);
+      }
+    }
+    const apiNames =
+      dynamicCategories && dynamicCategories.length > 0
+        ? dynamicCategories
+        : fetchedCategories;
+    const mergedNames = Array.from(
+      new Set([
+        ...apiNames.map((n) => n.trim()).filter((n) => Boolean(n) && n !== "ทั้งหมด"),
+        ...Array.from(counts.keys()),
+      ]),
+    );
+    return [
+      { name: "ทั้งหมด", count: companyCourses.length },
+      ...mergedNames.map((name) => ({ name, count: counts.get(name) || 0 })),
+    ];
+  }, [companyCourses, dynamicCategories, fetchedCategories]);
 
   const baseSlides = COMPANY_SLIDES[activeCompany] || COMPANY_SLIDES.AGE;
   const slides = useMemo(() => {
@@ -318,10 +359,11 @@ export default function DashboardView({
         </div>
       </section>
 
-      <div className="stats">
+      {/* การ์ดสถิติ 3 ใบ (3 คอลัมน์สมส่วนบนมือถือ + แสดงกราฟจิ๋วและ Badge เฉพาะจอใหญ่) */}
+      <div className="grid grid-cols-3 gap-2 sm:gap-4 my-5 sm:my-7">
         {/* Card 1: กำลังเรียน พร้อมกราฟคลื่นความเร็วการเรียนรู้ (Sparkline Wave) */}
         <div
-          className="stat-card-modern group"
+          className="group p-3 sm:p-5 rounded-2xl bg-white border border-gray-100 shadow-xs hover:shadow-md hover:border-emerald-200 hover:-translate-y-0.5 transition-all duration-200 flex flex-col justify-between min-w-0 overflow-hidden select-none cursor-pointer"
           onClick={() => {
             if (ongoing.length > 0) openCourse(ongoing[0]);
             else navigate("catalog");
@@ -329,37 +371,43 @@ export default function DashboardView({
           role="button"
           tabIndex={0}
           aria-label="ดูคอร์สที่กำลังเรียน"
-          style={{ cursor: "pointer" }}
         >
-          <div className="stat-card-top">
-            <div className="stat-icon-wrapper emerald">
-              <BookOpen size={19} />
+          <div className="flex items-center gap-2 sm:gap-2.5 w-full">
+            <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-emerald-50 text-emerald-600 border border-emerald-100 flex items-center justify-center shrink-0 transition-transform group-hover:scale-105">
+              <BookOpen className="w-4 h-4 sm:w-[19px] sm:h-[19px]" />
             </div>
-            <span className="stat-pill-badge emerald">
+            <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-100 text-[11px] font-semibold tracking-wide whitespace-nowrap">
               <span className="stat-live-dot" />
               {ongoingCount > 0 ? "กำลังศึกษา" : "พร้อมเรียนรู้"}
             </span>
-            <ArrowUpRight size={17} className="stat-corner-arrow" />
+            <ArrowUpRight className="hidden sm:block w-[17px] h-[17px] ml-auto text-slate-400 group-hover:text-emerald-600 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all shrink-0" />
           </div>
 
-          <div className="stat-card-body">
-            <div className="stat-metric-block">
-              <span className="stat-label">กำลังเรียน</span>
-              <div className="stat-number">
-                {ongoingCount} <small>คอร์ส</small>
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 mt-1 w-full">
+            <div className="flex flex-col min-w-0 flex-1">
+              <span className="text-[11px] sm:text-sm font-medium text-gray-500 mt-1.5 sm:mt-2.5 truncate">
+                กำลังเรียน
+              </span>
+              <div className="flex items-baseline gap-1 mt-0.5 min-w-0">
+                <span className="text-xl sm:text-3xl font-bold text-gray-900 leading-tight tabular-nums">
+                  {ongoingCount}
+                </span>
+                <span className="text-[11px] sm:text-sm text-gray-500 font-normal truncate">
+                  คอร์ส
+                </span>
               </div>
-              <span className="stat-subtext">
+              <span className="text-[10px] sm:text-xs text-gray-400 mt-1 truncate">
                 {ongoingCount > 0
-                  ? `เฉลี่ยเสร็จแล้ว ${avgOngoingProgress}%`
-                  : "เลือกคอร์สเพื่อเริ่มต้น"}
+                  ? `เฉลี่ย ${avgOngoingProgress}%`
+                  : "เลือกคอร์สเริ่มต้น"}
               </span>
             </div>
 
-            <div className="stat-chart-container wave-chart">
+            <div className="flex flex-col items-end justify-end w-full sm:w-20 lg:w-[120px] shrink-0">
               <svg
                 viewBox="0 0 160 40"
                 preserveAspectRatio="none"
-                className="w-full h-10 overflow-visible"
+                className="h-8 w-full sm:h-10 overflow-hidden"
               >
                 <defs>
                   <linearGradient id="wave-grad-emerald" x1="0" y1="0" x2="0" y2="1">
@@ -375,9 +423,9 @@ export default function DashboardView({
                   strokeWidth="2.5"
                   strokeLinecap="round"
                 />
-                <circle cx="160" cy={wavePoints.endY} r="3.5" fill="#059669" />
+                <circle cx="154" cy={wavePoints.endY} r="3.5" fill="#059669" />
                 <circle
-                  cx="160"
+                  cx="154"
                   cy={wavePoints.endY}
                   r="6"
                   fill="#10B981"
@@ -385,7 +433,7 @@ export default function DashboardView({
                   className="animate-pulse"
                 />
               </svg>
-              <div className="stat-mini-progress-track">
+              <div className="w-full h-1 sm:h-[5px] bg-slate-100 rounded-full overflow-hidden mt-1">
                 <div
                   className="stat-mini-progress-fill"
                   style={{ width: `${Math.max(6, avgOngoingProgress)}%` }}
@@ -397,36 +445,42 @@ export default function DashboardView({
 
         {/* Card 2: เรียนสำเร็จแล้ว พร้อมกราฟวงกลม Radial Donut Gauge */}
         <div
-          className="stat-card-modern group"
+          className="group p-3 sm:p-5 rounded-2xl bg-white border border-gray-100 shadow-xs hover:shadow-md hover:border-emerald-200 hover:-translate-y-0.5 transition-all duration-200 flex flex-col justify-between min-w-0 overflow-hidden select-none cursor-pointer"
           onClick={() => navigate("certificates")}
           role="button"
           tabIndex={0}
           aria-label="ดูใบประกาศนียบัตรและคอร์สที่จบแล้ว"
-          style={{ cursor: "pointer" }}
         >
-          <div className="stat-card-top">
-            <div className="stat-icon-wrapper teal">
-              <CheckCircle2 size={19} />
+          <div className="flex items-center gap-2 sm:gap-2.5 w-full">
+            <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-teal-50 text-teal-600 border border-teal-100 flex items-center justify-center shrink-0 transition-transform group-hover:scale-105">
+              <CheckCircle2 className="w-4 h-4 sm:w-[19px] sm:h-[19px]" />
             </div>
-            <span className="stat-pill-badge teal">
+            <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-teal-50 text-teal-700 border border-teal-100 text-[11px] font-semibold tracking-wide whitespace-nowrap">
               {completionRate}% สำเร็จ
             </span>
-            <ArrowUpRight size={17} className="stat-corner-arrow" />
+            <ArrowUpRight className="hidden sm:block w-[17px] h-[17px] ml-auto text-slate-400 group-hover:text-emerald-600 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all shrink-0" />
           </div>
 
-          <div className="stat-card-body">
-            <div className="stat-metric-block">
-              <span className="stat-label">เรียนสำเร็จแล้ว</span>
-              <div className="stat-number">
-                {finishedCount} <small>คอร์ส</small>
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 mt-1 w-full">
+            <div className="flex flex-col min-w-0 flex-1">
+              <span className="text-[11px] sm:text-sm font-medium text-gray-500 mt-1.5 sm:mt-2.5 truncate">
+                เรียนสำเร็จแล้ว
+              </span>
+              <div className="flex items-baseline gap-1 mt-0.5 min-w-0">
+                <span className="text-xl sm:text-3xl font-bold text-gray-900 leading-tight tabular-nums">
+                  {finishedCount}
+                </span>
+                <span className="text-[11px] sm:text-sm text-gray-500 font-normal truncate">
+                  คอร์ส
+                </span>
               </div>
-              <span className="stat-subtext">
-                {`จากทั้งหมด ${totalCompanyCourses} หลักสูตร`}
+              <span className="text-[10px] sm:text-xs text-gray-400 mt-1 truncate">
+                {`จาก ${totalCompanyCourses} คอร์ส`}
               </span>
             </div>
 
-            <div className="stat-chart-container donut-chart">
-              <svg className="w-14 h-14" viewBox="0 0 56 56">
+            <div className="flex items-center justify-center self-end sm:self-auto shrink-0">
+              <svg className="w-10 h-10 sm:w-12 sm:h-12 lg:w-14 lg:h-14" viewBox="0 0 56 56">
                 <defs>
                   <linearGradient id="donut-grad-teal" x1="0" y1="0" x2="1" y2="1">
                     <stop offset="0%" stopColor="#059669" />
@@ -470,47 +524,66 @@ export default function DashboardView({
         </div>
 
         {/* Card 3: เวลาที่ใช้เรียนรู้ พร้อมกราฟแท่ง 7 วัน (Weekly Activity Bar Chart) */}
-        <div className="stat-card-modern group">
-          <div className="stat-card-top">
-            <div className="stat-icon-wrapper amber">
-              <Clock size={19} />
+        <div className="group p-3 sm:p-5 rounded-2xl bg-white border border-gray-100 shadow-xs hover:shadow-md hover:border-emerald-200 hover:-translate-y-0.5 transition-all duration-200 flex flex-col justify-between min-w-0 overflow-hidden select-none">
+          <div className="flex items-center gap-2 sm:gap-2.5 w-full">
+            <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-amber-50 text-amber-600 border border-amber-100 flex items-center justify-center shrink-0 transition-transform group-hover:scale-105">
+              <Clock className="w-4 h-4 sm:w-[19px] sm:h-[19px]" />
             </div>
-            <span className="stat-pill-badge amber">
-              <Flame size={12} className="text-amber-500" />
+            <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-100 text-[11px] font-semibold tracking-wide whitespace-nowrap">
+              <Flame size={12} className="text-amber-500 shrink-0" />
               KEEP IT UP
             </span>
-            <TrendingUp size={17} className="stat-corner-arrow text-emerald-600" />
+            <TrendingUp className="hidden sm:block w-[17px] h-[17px] ml-auto text-emerald-600 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 shrink-0" />
           </div>
 
-          <div className="stat-card-body">
-            <div className="stat-metric-block">
-              <span className="stat-label">เวลาที่ใช้เรียนรู้</span>
-              <div className="stat-number">
-                {formattedMinutes} <small>นาที</small>
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 mt-1 w-full">
+            <div className="flex flex-col min-w-0 flex-1">
+              <span className="text-[11px] sm:text-sm font-medium text-gray-500 mt-1.5 sm:mt-2.5 truncate">
+                เวลาที่ใช้เรียนรู้
+              </span>
+              <div className="flex items-baseline gap-1 mt-0.5 min-w-0">
+                <span className="text-xl sm:text-3xl font-bold text-gray-900 leading-tight tabular-nums">
+                  {formattedMinutes}
+                </span>
+                <span className="text-[11px] sm:text-sm text-gray-500 font-normal truncate">
+                  นาที
+                </span>
               </div>
-              <span className="stat-subtext">
+              <span className="text-[10px] sm:text-xs text-gray-400 mt-1 truncate">
                 {formattedMinutes >= 60
-                  ? `รวม ${(formattedMinutes / 60).toFixed(1)} ชั่วโมง`
+                  ? `รวม ${(formattedMinutes / 60).toFixed(1)} ชม.`
                   : "สะสมในระบบ"}
               </span>
             </div>
 
-            <div className="stat-chart-container bar-chart">
-              <div className="weekly-bars-wrapper">
-                {weeklyActivity.map((day, idx) => (
-                  <div key={idx} className="weekly-bar-col" title={`${day.name}: ระดับกิจกรรม ${day.heightPct}%`}>
-                    <div className="weekly-bar-track">
-                      <div
-                        className={`weekly-bar-fill ${day.isToday ? "today-bar" : ""}`}
-                        style={{ height: `${day.heightPct}%` }}
-                      />
-                    </div>
-                    <span className={`weekly-bar-label ${day.isToday ? "today-label" : ""}`}>
-                      {day.name}
-                    </span>
+            <div className="flex items-end justify-between gap-[3px] sm:gap-1 h-8 w-full sm:h-10 sm:w-20 lg:h-[58px] lg:w-36 shrink-0">
+              {weeklyActivity.map((day, idx) => (
+                <div
+                  key={idx}
+                  className="flex flex-col items-center justify-end flex-1 h-full min-w-0"
+                  title={`${day.name}: ระดับกิจกรรม ${day.heightPct}%`}
+                >
+                  <div className="w-full max-w-[8px] sm:max-w-[10px] lg:max-w-[12px] flex-1 bg-slate-100 rounded-full flex items-end overflow-hidden">
+                    <div
+                      className={`w-full rounded-full min-h-[3px] transition-all duration-500 ${
+                        day.isToday
+                          ? "bg-gradient-to-t from-emerald-700 to-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.4)]"
+                          : "bg-gradient-to-t from-emerald-600 to-emerald-400"
+                      }`}
+                      style={{ height: `${day.heightPct}%` }}
+                    />
                   </div>
-                ))}
-              </div>
+                  <span
+                    className={`hidden lg:block text-[9px] leading-none mt-1 ${
+                      day.isToday
+                        ? "text-emerald-700 font-bold"
+                        : "text-slate-400 font-medium"
+                    }`}
+                  >
+                    {day.name}
+                  </span>
+                </div>
+              ))}
             </div>
           </div>
         </div>
@@ -598,17 +671,20 @@ export default function DashboardView({
           </button>
         </div>
         <div className="filters">
-          {companyCategories.map((c) => (
+          {companyCategories.map((item) => (
             <button
-              className={category === c ? "selected" : ""}
-              key={c}
-              onClick={() => setCategory(c)}
+              className={category === item.name ? "selected" : ""}
+              key={item.name}
+              onClick={() => setCategory(item.name)}
             >
-              {c}
+              <span>{item.name}</span>
+              <span className="ml-1.5 text-[11px] opacity-75 font-semibold">
+                ({item.count})
+              </span>
             </button>
           ))}
         </div>
-        <div className="course-grid">
+        <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 sm:gap-4">
           {companyFiltered.map((c, index) => (
             <CourseCard
               key={c.id}

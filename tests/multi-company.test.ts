@@ -1,10 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { allCourses } from "../lib/store.ts";
+import { allCourses, mutateCourse } from "../lib/store.ts";
 import { resolveCourseCompany, type Company } from "../lib/types.ts";
 import { validateCourse } from "../lib/security.ts";
 import { NextRequest } from "next/server";
-import { GET as getCoursesRoute } from "../app/api/courses/route.ts";
+import {
+  GET as getCoursesRoute,
+  POST as postCoursesRoute,
+} from "../app/api/courses/route.ts";
 import { signSession } from "../lib/security.ts";
 import { getCourseCoverImage, isVideoMedia } from "../components/CourseCard.tsx";
 import { userBy } from "../lib/store.ts";
@@ -56,9 +59,104 @@ test("validateCourse sets company properly", () => {
   const ageValid = validateCourse({ ...base, company: "AGE" });
   assert.equal(ageValid.company, "AGE");
 
-  // Invalid or omitted company defaults to AGE
-  const defaultValid = validateCourse({ ...base, company: "UNKNOWN" });
+  // Dynamic custom company codes are preserved and normalized to uppercase
+  const customLower = validateCourse({ ...base, company: "cd" });
+  assert.equal(customLower.company, "CD");
+  assert.equal(customLower.companyId, "CD");
+
+  const customHyphen = validateCourse({ ...base, company: "cd-usa" });
+  assert.equal(customHyphen.company, "CD-USA");
+  assert.equal(customHyphen.companyId, "CD-USA");
+  assert.equal(customHyphen.companyCode, "CD-USA");
+
+  const customViaCompanyCode = validateCourse({ ...base, companyCode: "  cd-usa  " });
+  assert.equal(customViaCompanyCode.company, "CD-USA");
+  assert.equal(customViaCompanyCode.companyId, "CD-USA");
+  assert.equal(customViaCompanyCode.companyCode, "CD-USA");
+
+  // Omitted or blank company defaults to AGE
+  const defaultValid = validateCourse({ ...base, company: "   " });
   assert.equal(defaultValid.company, "AGE");
+  assert.equal(defaultValid.companyId, "AGE");
+});
+
+test("POST /api/courses and GET /api/courses persist and filter dynamic company (CD-USA) with multi-question quizzes", async () => {
+  const sessionToken = signSession("demo-admin", "admin");
+  const createReq = new NextRequest("http://127.0.0.1:3000/api/courses", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      cookie: `aag_session=${sessionToken}`,
+    },
+    body: JSON.stringify({
+      title: "หลักสูตรความปลอดภัย CD-USA",
+      description: "คอร์สสำหรับพนักงานบริษัท CD-USA",
+      category: "ความปลอดภัย",
+      instructor: "CD-USA Academy",
+      company: "cd-usa",
+      companyId: "cd-usa",
+      color: "mint",
+      lessons: [
+        {
+          title: "บทที่ 1 มาตรฐานความปลอดภัย",
+          content: "เนื้อหาบทเรียนที่ 1",
+          minutes: 10,
+        },
+      ],
+      quiz: {
+        question: "ข้อใดคืออุปกรณ์ป้องกันส่วนบุคคล?",
+        options: ["หมวกนิรภัย", "รองเท้าแตะ", "เสื้อยืด", "นาฬิกา"],
+        answer: 0,
+      },
+      quizzes: [
+        {
+          question: "ข้อใดคืออุปกรณ์ป้องกันส่วนบุคคล?",
+          options: ["หมวกนิรภัย", "รองเท้าแตะ", "เสื้อยืด", "นาฬิกา"],
+          answer: 0,
+        },
+        {
+          question: "เมื่อพบเหตุผิดปกติควรทำอย่างไร?",
+          options: ["เพิกเฉย", "แจ้ง จป. ทันที", "รอกลับบ้าน", "ซ่อมเอง"],
+          answer: 1,
+        },
+      ],
+    }),
+  });
+
+  const createRes = await postCoursesRoute(createReq);
+  assert.equal(createRes.status, 200);
+  const created = await createRes.json();
+  assert.equal(created.ok, true);
+  assert.equal(created.company, "CD-USA");
+  assert.equal(created.companyId, "CD-USA");
+
+  try {
+    // Query with both lowercase and uppercase company code
+    for (const q of ["cd-usa", "CD-USA"]) {
+      const getReq = new NextRequest(
+        `http://127.0.0.1:3000/api/courses?company=${encodeURIComponent(q)}`,
+        {
+          headers: { cookie: `aag_session=${sessionToken}` },
+        },
+      );
+      const getRes = await getCoursesRoute(getReq);
+      assert.equal(getRes.status, 200);
+      const getData = await getRes.json();
+      const found = getData.courses.find((c: { id: string }) => c.id === created.id);
+      assert.ok(found, `Course should appear when filtering by company=${q}`);
+      assert.equal(found.company, "CD-USA");
+      assert.equal(found.companyId, "CD-USA");
+      assert.equal(found.quizzes?.length, 2);
+      assert.equal("answer" in found.quiz, false, "Public course must not expose quiz answer");
+      assert.equal(
+        "answer" in found.quizzes[0],
+        false,
+        "Public course must not expose quizzes answers",
+      );
+    }
+  } finally {
+    await mutateCourse(created.id, null, true);
+  }
 });
 
 test("GET /api/courses with company query returns only matching courses for admin session", async () => {

@@ -21,6 +21,7 @@ import {
   getProgress,
   saveProgress,
   saveVideoProgress,
+  savePdfProgress,
   mutateCourse,
   updateUserRole,
   updateUserCourses,
@@ -147,12 +148,19 @@ async function handle(
       if (!isAllowedOrigin(req, origin))
         return json({ error: "ไม่อนุญาตคำขอจากเว็บไซต์อื่น" }, 403);
       const isUpload =
-        route === "admin/upload" || route === "admin/upload-image";
+        route === "admin/upload" ||
+        route === "admin/upload-image" ||
+        route === "admin/upload-pdf" ||
+        route === "upload";
       const maxLimit = isUpload ? 100 * 1024 * 1024 : 1000000;
       if (Number(req.headers.get("content-length") || 0) > maxLimit)
         return json({ error: "ข้อมูลใหญ่เกินไป" }, 413);
     }
-    const uid = readSession(req.cookies.get("aag_session")?.value || "");
+    const cookieToken = req.cookies.get("aag_session")?.value || "";
+    const bearerToken = (req.headers.get("authorization") || "")
+      .replace(/^Bearer\s+/i, "")
+      .trim();
+    const uid = readSession(cookieToken) || readSession(bearerToken);
     const safeUser = (u: User) => ({
       id: u.id,
       name: u.name,
@@ -176,12 +184,31 @@ async function handle(
       }
       if (!demo) await database();
       const user = await userBy("id", uid);
-      return json({
-        user: user ? safeUser(user) : null,
+      if (!user) {
+        return json({
+          user: null,
+          demo,
+          fallback: fallbackMode,
+          dbError: dbLastError || null,
+        });
+      }
+      const refreshedToken = signSession(user.id, normalizeRole(user.role));
+      const sessionRes = json({
+        user: safeUser(user),
+        token: refreshedToken,
         demo,
         fallback: fallbackMode,
         dbError: dbLastError || null,
       });
+      sessionRes.cookies.set("aag_session", refreshedToken, {
+        httpOnly: true,
+        secure: isHttpsRequest(req),
+        sameSite: "lax",
+        maxAge: 604800,
+        expires: new Date(Date.now() + 7 * 86400000),
+        path: "/",
+      });
+      return sessionRes;
     }
     const user = uid ? await userBy("id", uid) : null;
     if (route === "auth/logout" && method === "POST") {
@@ -441,21 +468,20 @@ async function handle(
           return json({ error: "อีเมลหรือรหัสผ่านไม่ถูกต้อง" }, 401);
         }
       }
+      const token = signSession(account.id, normalizeRole(account.role));
       const r = json({
         user: safeUser(account),
+        token,
         needsOnboarding: !account.company,
       });
-      r.cookies.set(
-        "aag_session",
-        signSession(account.id, normalizeRole(account.role)),
-        {
-          httpOnly: true,
-          secure: isHttpsRequest(req),
-          sameSite: "lax",
-          maxAge: 604800,
-          path: "/",
-        },
-      );
+      r.cookies.set("aag_session", token, {
+        httpOnly: true,
+        secure: isHttpsRequest(req),
+        sameSite: "lax",
+        maxAge: 604800,
+        expires: new Date(Date.now() + 7 * 86400000),
+        path: "/",
+      });
       return r;
     }
     if (!user) return json({ error: "กรุณาเข้าสู่ระบบ" }, 401);
@@ -496,26 +522,30 @@ async function handle(
         if (companyQuery) {
           visible = visible.filter((c) => {
             const cCompany = normalizeCompanyCode(
-              c.companyId || c.company || resolveCourseCompany(c),
+              c.company || c.companyCode || c.companyId || resolveCourseCompany(c),
             );
-            return (
-              cCompany === companyQuery ||
-              cCompany === "ALL" ||
-              cCompany === "all"
-            );
+            return cCompany === companyQuery || cCompany === "ALL";
           });
         }
       } else {
-        // Employee & Manager: filter strictly by user's company or Global/All
-        const effectiveCompany = userCompany || "AGE";
+        // Employee & Manager: filter strictly by user's allowed company (or requested companyQuery if allowed)
+        const allowedSet = new Set(
+          [
+            userCompany,
+            ...(user.allowedCompanies ?? []).map((x) => normalizeCompanyCode(x)),
+          ].filter(Boolean),
+        );
+        const effectiveCompany =
+          companyQuery && allowedSet.has(companyQuery)
+            ? companyQuery
+            : userCompany || "AGE";
         visible = visible.filter((c) => {
           const cCompany = normalizeCompanyCode(
-            c.companyId || c.company || resolveCourseCompany(c),
+            c.company || c.companyCode || c.companyId || resolveCourseCompany(c),
           );
           return (
             cCompany === effectiveCompany ||
             cCompany === "ALL" ||
-            cCompany === "all" ||
             !cCompany
           );
         });
@@ -538,21 +568,32 @@ async function handle(
       }
 
       const isSuperAdmin = isAdminRole(user.role);
-      const userComp = user.companyId || user.company || "AGE";
+      const userComp = normalizeCompanyCode(
+        user.companyId || user.company || "AGE",
+      );
+      const requestedComp = normalizeCompanyCode(
+        b.company || b.companyCode || b.companyId || "",
+      );
 
-      // Manager MUST create courses belonging strictly to their own company
+      // Manager MUST create courses belonging strictly to their own company; Admin uses requested company directly
       if (!isSuperAdmin) {
         data.company = userComp as Company;
         data.companyId = userComp;
+        data.companyCode = userComp;
       } else {
-        data.companyId = data.companyId || data.company;
+        const resolvedComp = requestedComp || normalizeCompanyCode(data.company || data.companyId || userComp);
+        data.company = resolvedComp as Company;
+        data.companyId = resolvedComp;
+        data.companyCode = resolvedComp;
       }
 
       const id = method === "POST" ? randomUUID() : String(b.id || "");
       if (method === "PUT") {
         const existing = await courseById(id);
         if (!existing) return json({ error: "ไม่พบคอร์ส" }, 404);
-        const existingComp = existing.companyId || existing.company || resolveCourseCompany(existing);
+        const existingComp = normalizeCompanyCode(
+          existing.company || existing.companyId || resolveCourseCompany(existing),
+        );
         if (!isSuperAdmin && userComp !== existingComp) {
           return json(
             { error: "คุณไม่มีสิทธิ์แก้ไขหลักสูตรของบริษัทอื่น" },
@@ -566,10 +607,56 @@ async function handle(
         data.updatedAt = new Date().toISOString();
       }
       await mutateCourse(id, data);
-      return json({ ok: true, id });
+      return json({ ok: true, id, company: data.company, companyId: data.companyId });
     }
     if (route === "progress" && method === "GET")
       return json({ progress: await getProgress(user.id) });
+    if (route === "notifications/read" && method === "GET") {
+      return json({
+        ok: true,
+        readIds: Array.isArray((user as any).readNotificationIds)
+          ? (user as any).readNotificationIds
+          : [],
+      });
+    }
+    if (
+      route === "notifications/read" &&
+      (method === "PATCH" || method === "POST")
+    ) {
+      const b = await req.json().catch(() => ({}));
+      const ids = Array.isArray(b?.ids)
+        ? b.ids.map(String).filter(Boolean)
+        : typeof b?.id === "string" && b.id
+          ? [b.id]
+          : [];
+      if (ids.length > 0) {
+        if (demo) {
+          const { memory } = await import("../../../lib/store.ts");
+          const store = memory();
+          const target = store.users.find((u: User) => u.id === user.id) as any;
+          if (target) {
+            const current = Array.isArray(target.readNotificationIds)
+              ? target.readNotificationIds
+              : [];
+            target.readNotificationIds = Array.from(
+              new Set([...current, ...ids]),
+            );
+          }
+        } else {
+          try {
+            const db = await database();
+            await db.collection("users").updateOne(
+              { id: user.id },
+              {
+                $addToSet: { readNotificationIds: { $each: ids } },
+                $set: { updatedAt: new Date() },
+              },
+            );
+          } catch {}
+        }
+      }
+      return json({ ok: true, readIds: ids });
+    }
     if (route === "progress" && method === "POST") {
       const b = await req.json();
       if (
@@ -595,6 +682,37 @@ async function handle(
 
       if (!canManageCourses(user.role) && (!roleMatch || !assignedMatch || !companyMatch))
         return json({ error: "ไม่มีสิทธิ์เข้าถึงคอร์สนี้" }, 403);
+      if ("completedPages" in b || "lastPage" in b) {
+        const isPdfLesson =
+          lesson.type === "pdf" || (!lesson.videoUrl && Boolean(lesson.pdfUrl));
+        if (!isPdfLesson && !lesson.pdfUrl) {
+          return json({ error: "บทเรียนนี้ไม่มีเอกสาร PDF ที่ติดตามได้" }, 400);
+        }
+        const totalPages = Number(b.totalPages);
+        const lastPage = Number(b.lastPage ?? 1);
+        const completedPages = Array.isArray(b.completedPages)
+          ? b.completedPages.map(Number).filter((n: number) => Number.isInteger(n))
+          : [];
+        if (
+          !Number.isInteger(totalPages) ||
+          totalPages < 1 ||
+          totalPages > 2000
+        ) {
+          return json({ error: "จำนวนหน้าเอกสาร PDF ไม่ถูกต้อง" }, 400);
+        }
+        if (!Number.isFinite(lastPage) || lastPage < 1) {
+          return json({ error: "เลขหน้าเอกสาร PDF ไม่ถูกต้อง" }, 400);
+        }
+        const pdfProgress = await savePdfProgress(
+          user.id,
+          c.id,
+          lesson.id,
+          completedPages,
+          lastPage,
+          totalPages,
+        );
+        return json({ ok: true, pdfProgress });
+      }
       if ("currentTime" in b) {
         if (!lesson.videoUrl)
           return json({ error: "บทเรียนนี้ไม่มีวิดีโอที่ติดตามได้" }, 400);
@@ -612,7 +730,26 @@ async function handle(
         );
         return json({ ok: true, videoProgress });
       }
-      if (
+      const isPdfLesson =
+        lesson.type === "pdf" || (!lesson.videoUrl && Boolean(lesson.pdfUrl));
+      if (isPdfLesson) {
+        const currentPdfProgress = (await getProgress(user.id))
+          .find((item) => item.courseId === c.id)
+          ?.pdfProgress?.find((item) => item.lessonId === lesson.id);
+        if (
+          !currentPdfProgress ||
+          (!currentPdfProgress.completed &&
+            currentPdfProgress.progressPercent < 100)
+        ) {
+          return json(
+            {
+              error:
+                "กรุณาเปิดอ่านเอกสาร PDF ให้ครบทุกหน้า (100%) ก่อนทำเครื่องหมายว่าอ่านจบแล้ว",
+            },
+            400,
+          );
+        }
+      } else if (
         lesson.videoUrl &&
         !(await getProgress(user.id))
           .find((item) => item.courseId === c.id)
@@ -626,6 +763,48 @@ async function handle(
         );
       await saveProgress(user.id, c.id, { lessonId: b.lessonId });
       return json({ ok: true });
+    }
+    if (
+      (route === "upload" || route === "admin/upload-pdf") &&
+      method === "POST"
+    ) {
+      if (!canManageCourses(user.role))
+        return json(
+          { error: "เฉพาะผู้ดูแลระบบหรือผู้จัดการเรียนเท่านั้น" },
+          403,
+        );
+      const formData = await req.formData();
+      const file =
+        formData.get("pdf") || formData.get("file") || formData.get("document");
+      if (!file || !(file instanceof File))
+        return json({ error: "ไม่พบไฟล์เอกสาร PDF ที่ต้องการอัปโหลด" }, 400);
+      const nameLower = file.name.toLowerCase();
+      const isPdf =
+        nameLower.endsWith(".pdf") &&
+        (!file.type || file.type === "application/pdf");
+      if (!isPdf)
+        return json(
+          { error: "รองรับเฉพาะไฟล์เอกสารนามสกุล .pdf เท่านั้น" },
+          400,
+        );
+      if (file.size > 20 * 1024 * 1024)
+        return json(
+          { error: "ขนาดไฟล์ PDF ต้องไม่เกิน 20MB กรุณาบีบอัดไฟล์ก่อนอัปโหลด" },
+          400,
+        );
+      const safeBase = `doc-${Date.now()}-${randomUUID().slice(0, 8)}.pdf`;
+      const pdfsDir = join(process.cwd(), "public", "pdfs");
+      await mkdir(pdfsDir, { recursive: true });
+      const filePath = join(pdfsDir, safeBase);
+      const buffer = Buffer.from(await file.arrayBuffer());
+      await writeFile(filePath, buffer);
+      return json({
+        ok: true,
+        url: `/pdfs/${safeBase}`,
+        fileName: file.name,
+        fileSize: file.size,
+        filename: safeBase,
+      });
     }
     if (route === "quiz" && method === "POST") {
       const b = await req.json();
@@ -648,9 +827,43 @@ async function handle(
       const p = (await getProgress(user.id)).find((p) => p.courseId === c.id);
       if (!c.lessons.every((l) => p?.completed?.includes(l.id)))
         return json({ error: "กรุณาเรียนให้ครบทุกบทก่อนทำแบบทดสอบ" }, 400);
-      const passed = b.answer === c.quiz.answer;
-      if (passed) await saveProgress(user.id, c.id, { passed: true });
-      return json({ passed });
+
+      const quizList =
+        Array.isArray(c.quizzes) && c.quizzes.length > 0
+          ? c.quizzes
+          : c.quiz
+            ? [c.quiz]
+            : [];
+      const total = quizList.length;
+      if (total === 0) {
+        await saveProgress(user.id, c.id, { passed: true, quizScore: 0, quizTotal: 0 });
+        return json({ passed: true, score: 0, total: 0, percent: 100, passThreshold: 100 });
+      }
+
+      const submittedAnswers: number[] = Array.isArray(b.answers)
+        ? b.answers.map(Number)
+        : typeof b.answer === "number"
+          ? [b.answer]
+          : [];
+
+      let score = 0;
+      for (let i = 0; i < total; i++) {
+        if (submittedAnswers[i] === quizList[i].answer) {
+          score++;
+        }
+      }
+
+      const percent = Math.round((score / total) * 100);
+      const passThreshold = total <= 1 ? 100 : 80;
+      const passed = percent >= passThreshold;
+
+      await saveProgress(user.id, c.id, {
+        ...(passed ? { passed: true } : {}),
+        quizScore: score,
+        quizTotal: total,
+      });
+
+      return json({ passed, score, total, percent, passThreshold });
     }
     if (route.startsWith("admin/")) {
       if (!canManageCourses(user.role))
@@ -733,8 +946,8 @@ async function handle(
       }
       if (route === "user/select-company" && method === "POST") {
         const b = await req.json();
-        const selectedCompany = b.company;
-        if (!["AGE", "AAG+", "ABM"].includes(selectedCompany)) {
+        const selectedCompany = normalizeCompanyCode(b.company || b.companyCode || b.companyId);
+        if (!selectedCompany) {
           return json({ error: "กรุณาเลือกบริษัทที่ถูกต้อง" }, 400);
         }
         if (demo) {
@@ -787,6 +1000,7 @@ async function handle(
           name: name.slice(0, 100),
           email,
           password: hashPassword(password),
+          isPasswordSet: true,
           role,
           ...(assignedCourses ? { assignedCourses } : {}),
         };
@@ -858,15 +1072,36 @@ async function handle(
             400,
           );
         }
+
+        const isSuperAdmin = isAdminRole(user.role);
+        const userComp = normalizeCompanyCode(
+          user.companyId || user.company || "AGE",
+        );
+        const requestedComp = normalizeCompanyCode(
+          b.company || b.companyCode || b.companyId || "",
+        );
+
+        if (!isSuperAdmin) {
+          data.company = userComp as Company;
+          data.companyId = userComp;
+          data.companyCode = userComp;
+        } else {
+          const resolvedComp =
+            requestedComp ||
+            normalizeCompanyCode(data.company || data.companyId || userComp);
+          data.company = resolvedComp as Company;
+          data.companyId = resolvedComp;
+          data.companyCode = resolvedComp;
+        }
+
         const id = method === "POST" ? randomUUID() : String(b.id || "");
         if (method === "PUT") {
           const existing = await courseById(id);
           if (!existing) return json({ error: "ไม่พบคอร์ส" }, 404);
-          if (
-            !isAdminRole(user.role) &&
-            user.company &&
-            user.company !== resolveCourseCompany(existing)
-          ) {
+          const existingComp = normalizeCompanyCode(
+            existing.company || existing.companyId || resolveCourseCompany(existing),
+          );
+          if (!isSuperAdmin && userComp && userComp !== existingComp) {
             return json(
               { error: "คุณไม่มีสิทธิ์แก้ไขหลักสูตรของบริษัทอื่น" },
               403,
@@ -879,16 +1114,14 @@ async function handle(
           data.updatedAt = new Date().toISOString();
         }
         await mutateCourse(id, data);
-        return json({ ok: true, id });
+        return json({ ok: true, id, company: data.company, companyId: data.companyId });
       }
       if (path[1] === "courses" && path[2] && method === "DELETE") {
         const existing = await courseById(path[2]);
         if (!existing) return json({ error: "ไม่พบคอร์ส" }, 404);
-        if (
-          !isAdminRole(user.role) &&
-          user.company &&
-          user.company !== resolveCourseCompany(existing)
-        ) {
+        const userComp = normalizeCompanyCode(user.companyId || user.company || "");
+        const existingComp = normalizeCompanyCode(resolveCourseCompany(existing));
+        if (!isAdminRole(user.role) && userComp && userComp !== existingComp) {
           return json(
             { error: "คุณไม่มีสิทธิ์ลบหลักสูตรของบริษัทอื่น" },
             403,
@@ -953,4 +1186,10 @@ async function handle(
     );
   }
 }
-export { handle as GET, handle as POST, handle as PUT, handle as DELETE };
+export {
+  handle as GET,
+  handle as POST,
+  handle as PUT,
+  handle as PATCH,
+  handle as DELETE,
+};

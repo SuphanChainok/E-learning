@@ -79,6 +79,7 @@ export async function POST(req: NextRequest) {
       secure: isSecure,
       sameSite: "lax",
       maxAge: 604800,
+      expires: new Date(Date.now() + 7 * 86400000),
       path: "/",
     });
 

@@ -42,6 +42,13 @@ const config: NextConfig = {
           { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
         ],
       },
+      {
+        source: "/pdfs/:path*",
+        headers: [
+          { key: "Content-Disposition", value: "inline" },
+          { key: "Cache-Control", value: "private, no-store" },
+        ],
+      },
     ];
   },
 };

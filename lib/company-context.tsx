@@ -16,6 +16,7 @@ import {
   COMPANIES_INFO,
   type PublicUser,
   isAdminRole,
+  normalizeCompanyCode,
 } from "./types";
 
 export interface CompanyItem {
@@ -64,10 +65,15 @@ export function CompanyProvider({
   // ฟังก์ชันดึงข้อมูลบริษัททั้งหมดจาก API (MongoDB)
   const refreshCompanies = useCallback(async () => {
     try {
-      const res = await fetch("/api/companies");
+      const res = await fetch("/api/companies", { cache: "no-store" });
       const data = await res.json();
       if (data.ok && Array.isArray(data.companies) && data.companies.length > 0) {
-        setDynamicCompanies(data.companies);
+        setDynamicCompanies(
+          data.companies.map((c: CompanyItem) => ({
+            ...c,
+            id: normalizeCompanyCode(c.id) || c.id,
+          })),
+        );
       }
     } catch (e) {
       console.warn("Failed to fetch companies:", e);
@@ -80,8 +86,11 @@ export function CompanyProvider({
 
   // รวมรายชื่อรหัสบริษัททั้งหมด (Default 3 บริษัท + บริษัทที่สร้างใหม่ใน MongoDB)
   const allCompanyIds = useMemo<Company[]>(() => {
-    const set = new Set<string>([...COMPANIES]);
-    dynamicCompanies.forEach((c) => set.add(c.id));
+    const set = new Set<string>(COMPANIES.map((c) => normalizeCompanyCode(c)));
+    dynamicCompanies.forEach((c) => {
+      const code = normalizeCompanyCode(c.id);
+      if (code) set.add(code);
+    });
     return Array.from(set) as Company[];
   }, [dynamicCompanies]);
 
@@ -90,24 +99,31 @@ export function CompanyProvider({
     if (!user) return [...allCompanyIds];
     if (isAdminRole(user.role)) return [...allCompanyIds];
     if (user.allowedCompanies && user.allowedCompanies.length > 0) {
-      return user.allowedCompanies as Company[];
+      return user.allowedCompanies
+        .map((c) => normalizeCompanyCode(c))
+        .filter(Boolean) as Company[];
     }
-    if (user.company) {
-      return [user.company as Company];
+    if (user.companyId || user.company) {
+      const comp = normalizeCompanyCode(user.companyId || user.company);
+      if (comp) return [comp as Company];
     }
     return [...allCompanyIds];
   }, [user, allCompanyIds]);
 
   const canSwitch = Boolean(user && (isAdminRole(user.role) || allowedCompanies.length > 1));
 
-  // กำหนดค่าเริ่มต้นจาก localStorage หรือสังกัดของผู้ใช้
+  // กำหนดค่าเริ่มต้นจาก localStorage หรือสังกัดของผู้ใช้ (คงบริษัทใหม่ที่เลือกไว้ใน localStorage ทันที ไม่รีเซ็ตกลับเป็น AGE)
   useEffect(() => {
     try {
       if (typeof window !== "undefined") {
-        const stored = localStorage.getItem(STORAGE_KEY) as Company | null;
+        const stored = normalizeCompanyCode(localStorage.getItem(STORAGE_KEY));
         if (stored) {
-          if (allowedCompanies.includes(stored)) {
-            setActiveCompanyState(stored);
+          const canUseStored =
+            !user ||
+            isAdminRole(user.role) ||
+            allowedCompanies.includes(stored as Company);
+          if (canUseStored) {
+            setActiveCompanyState(stored as Company);
             document.documentElement.setAttribute("data-company", stored);
             return;
           }
@@ -117,39 +133,47 @@ export function CompanyProvider({
       // Ignore storage errors
     }
 
-    if (user?.company) {
-      setActiveCompanyState(user.company as Company);
+    const userComp = normalizeCompanyCode(user?.companyId || user?.company);
+    if (userComp) {
+      setActiveCompanyState(userComp as Company);
       if (typeof document !== "undefined") {
-        document.documentElement.setAttribute("data-company", user.company);
+        document.documentElement.setAttribute("data-company", userComp);
       }
     }
   }, [user, allowedCompanies]);
 
   const setActiveCompany = useCallback(
     (company: Company) => {
-      if (!allCompanyIds.includes(company)) return;
-      if (!allowedCompanies.includes(company) && user && !isAdminRole(user.role)) {
+      const normalized = normalizeCompanyCode(company);
+      if (!normalized) return;
+      if (
+        !isAdminRole(user?.role) &&
+        !allowedCompanies.includes(normalized as Company)
+      ) {
         return;
       }
-      setActiveCompanyState(company);
+      setActiveCompanyState(normalized as Company);
       try {
         if (typeof window !== "undefined") {
-          localStorage.setItem(STORAGE_KEY, company);
-          document.documentElement.setAttribute("data-company", company);
+          localStorage.setItem(STORAGE_KEY, normalized);
+          document.documentElement.setAttribute("data-company", normalized);
         }
       } catch {
         // Ignore storage errors
       }
     },
-    [allowedCompanies, user, allCompanyIds],
+    [allowedCompanies, user],
   );
 
   // คำนวณ companyInfo แบบไดนามิก รองรับทั้งบริษัทเดิมและบริษัทใหม่จาก MongoDB
   const companyInfo = useMemo<CompanyInfo>(() => {
-    if (COMPANIES_INFO[activeCompany as keyof typeof COMPANIES_INFO]) {
-      return COMPANIES_INFO[activeCompany as keyof typeof COMPANIES_INFO];
+    const normalizedActive = normalizeCompanyCode(activeCompany);
+    if (COMPANIES_INFO[normalizedActive as keyof typeof COMPANIES_INFO]) {
+      return COMPANIES_INFO[normalizedActive as keyof typeof COMPANIES_INFO];
     }
-    const found = dynamicCompanies.find((c) => c.id === activeCompany);
+    const found = dynamicCompanies.find(
+      (c) => normalizeCompanyCode(c.id) === normalizedActive,
+    );
     if (found) {
       return {
         id: found.id as Company,
@@ -196,13 +220,13 @@ export function useCompany(): CompanyContextType {
   if (!ctx) {
     return {
       activeCompany: "AGE",
-      setActiveCompany: () => {},
+      setActiveCompany: () => { },
       companyInfo: COMPANIES_INFO.AGE,
       companies: COMPANIES,
       dynamicCompanies: [],
       allowedCompanies: [...COMPANIES],
       canSwitch: true,
-      refreshCompanies: async () => {},
+      refreshCompanies: async () => { },
     };
   }
   return ctx;

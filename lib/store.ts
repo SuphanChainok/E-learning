@@ -10,6 +10,7 @@ import {
   type Attempt,
   type OtpRecord,
   type VideoProgress,
+  type PdfProgress,
   type Role,
   type Company,
   normalizeRole,
@@ -24,6 +25,7 @@ import { MongoClient, type UpdateFilter, type Filter } from "mongodb";
 import { courses } from "./data.ts";
 import { hashPassword, verifyPassword } from "./security.ts";
 import { updateVideoProgress } from "./video-progress.ts";
+import { updatePdfProgress } from "./pdf-progress.ts";
 import { normalizeProgress } from "./course-progress.ts";
 import { connectToDatabase, dbLastError } from "./mongodb.ts";
 export { dbLastError };
@@ -99,6 +101,7 @@ export function memory(): DemoStore {
       users: initialUsers,
       progress: [],
       videoProgress: [],
+      pdfProgress: [],
       attempts: [],
       otps: [],
     };
@@ -215,12 +218,20 @@ export async function allCourses(filter?: { company?: string }): Promise<Course[
 
   const mapAndFilter = (list: Course[]) => {
     const sorted = sortCoursesLatestFirst(
-      list.map((c) => ({ ...c, company: resolveCourseCompany(c) })),
+      list.map((c) => {
+        const comp = resolveCourseCompany(c);
+        return { ...c, company: comp, companyId: comp, companyCode: comp };
+      }),
     );
     const counters = { AGE: 0, ABM: 0, "AAG+": 0 };
     const normalized = sorted.map((c) => normalizeCompanyCourseCover(c, counters));
     return targetComp
-      ? normalized.filter((c) => normalizeCompanyCode(c.company) === targetComp)
+      ? normalized.filter(
+          (c) =>
+            normalizeCompanyCode(
+              c.company || c.companyCode || c.companyId || resolveCourseCompany(c),
+            ) === targetComp,
+        )
       : normalized;
   };
 
@@ -287,12 +298,15 @@ export async function courseById(id: string) {
 }
 function normalizeUserDoc(u: User | null | undefined): User | null | undefined {
   if (!u) return u;
+  const hasPassword = Boolean(u.password && String(u.password).trim());
   return {
     ...u,
-    id: u.id || u.azureId || "",
+    id: u.id || u.azureId || u.email || u.userPrincipalName || "",
     name: u.name || u.displayName || u.userPrincipalName || u.email || "ผู้ใช้งาน",
     email: u.email || u.userPrincipalName || "",
     role: normalizeRole(u.role),
+    isPasswordSet:
+      typeof u.isPasswordSet === "boolean" ? u.isPasswordSet : hasPassword,
   };
 }
 function escapeRegex(value: string): string {
@@ -307,9 +321,11 @@ export async function userBy(
     return normalizeUserDoc(
       memory().users.find((u) =>
         field === "id"
-          ? u.id === value || u.azureId === value
+          ? u.id === value ||
+            u.azureId === value ||
+            u.email.toLowerCase() === normalized
           : u.email.toLowerCase() === normalized ||
-          (u.userPrincipalName || "").toLowerCase() === normalized,
+            (u.userPrincipalName || "").toLowerCase() === normalized,
       ),
     );
   }
@@ -317,18 +333,69 @@ export async function userBy(
     const emailRegex = new RegExp(`^${escapeRegex(normalized)}$`, "i");
     const query =
       field === "id"
-        ? { $or: [{ id: value }, { azureId: value }] }
+        ? {
+            $or: [
+              { id: value },
+              { azureId: value },
+              { email: normalized },
+              { email: emailRegex },
+            ],
+          }
         : {
-          $or: [
-            { email: normalized },
-            { email: emailRegex },
-            { userPrincipalName: emailRegex },
-          ],
-        };
+            $or: [
+              { email: normalized },
+              { email: emailRegex },
+              { userPrincipalName: emailRegex },
+            ],
+          };
     const col = (await database()).collection<User>("users");
     let doc = await col.findOne(query, { projection: { _id: 0 } });
     const envAdminEmail = (process.env.ADMIN_EMAIL || "").trim().toLowerCase();
     const envAdminPass = process.env.ADMIN_PASSWORD;
+
+    // Fallback when looking up by id ("demo-learner", "demo-admin", "admin-initial")
+    if (
+      !doc &&
+      field === "id" &&
+      (value === "demo-learner" || value === "demo-admin")
+    ) {
+      const targetDemoEmail =
+        value === "demo-learner" ? "learner@aag.demo" : "admin@aag.demo";
+      doc = await col.findOne(
+        { email: targetDemoEmail },
+        { projection: { _id: 0 } },
+      );
+    }
+
+    if (
+      !doc &&
+      field === "id" &&
+      value === "admin-initial" &&
+      envAdminEmail
+    ) {
+      doc = await col.findOne(
+        { email: envAdminEmail },
+        { projection: { _id: 0 } },
+      );
+      if (!doc && envAdminPass) {
+        const adminUser: User = {
+          id: "admin-initial",
+          name: "ผู้ดูแลระบบ AAG+",
+          email: envAdminEmail,
+          password: hashPassword(envAdminPass),
+          role: "admin",
+        };
+        await col.updateOne(
+          { email: envAdminEmail },
+          { $setOnInsert: adminUser },
+          { upsert: true },
+        );
+        doc = await col.findOne(
+          { email: envAdminEmail },
+          { projection: { _id: 0 } },
+        );
+      }
+    }
 
     if (
       field === "email" &&
@@ -376,19 +443,32 @@ export async function userBy(
         doc = await col.findOne({ email: normalized }, { projection: { _id: 0 } });
       } else if (!doc.password || doc.role !== "admin" || !verifyPassword(envAdminPass, doc.password)) {
         const updatedPass = hashPassword(envAdminPass);
+        const ensuredId = doc.id || doc.azureId || "admin-initial";
         await col.updateOne(
           { email: normalized },
           {
             $set: {
+              id: ensuredId,
               password: updatedPass,
               role: "admin",
             },
           },
         );
+        doc.id = ensuredId;
         doc.password = updatedPass;
         doc.role = "admin";
       }
     }
+
+    // หากเอกสารผู้ใช้ใน MongoDB ยังไม่มีฟิลด์ id ให้บันทึกฟิลด์ id ลงฐานข้อมูลเพื่อให้ Session คงอยู่ถาวร
+    if (doc && !doc.id && doc.email) {
+      const assignedId = doc.azureId || doc.email;
+      doc.id = assignedId;
+      await col
+        .updateOne({ email: doc.email }, { $set: { id: assignedId } })
+        .catch(() => {});
+    }
+
     return normalizeUserDoc(doc);
   } catch (error) {
     if (activateDemoFallback(error))
@@ -495,6 +575,88 @@ export async function createPasswordResetToken(
   }
 }
 
+export type FirstTimeSetupTokenResult =
+  | { ok: true; token: string; expiresAt: Date; user: User }
+  | { ok: false; code: "NOT_FOUND" | "ALREADY_SET"; error: string };
+
+export async function createFirstTimeSetupToken(
+  emailInput: string,
+): Promise<FirstTimeSetupTokenResult> {
+  const email = emailInput.trim().toLowerCase();
+  const user = await userBy("email", email);
+  if (!user) {
+    return {
+      ok: false,
+      code: "NOT_FOUND",
+      error: "ไม่พบอีเมลนี้ในระบบ กรุณาติดต่อผู้ดูแลระบบ (IT/HR)",
+    };
+  }
+
+  const hasExistingPassword = Boolean(user.password && String(user.password).trim());
+  if (user.isPasswordSet === true && hasExistingPassword) {
+    return {
+      ok: false,
+      code: "ALREADY_SET",
+      error: "บัญชีนี้มีรหัสผ่านอยู่แล้ว กรุณาใช้เมนู 'ลืมรหัสผ่าน?'",
+    };
+  }
+
+  const crypto = await import("node:crypto");
+  const token = crypto.randomBytes(32).toString("hex");
+  const expiresAt = new Date(Date.now() + 30 * 60 * 1000); // หมดอายุใน 30 นาที
+
+  const applyMemoryUpdate = () => {
+    const store = memory();
+    const u = store.users.find(
+      (item) =>
+        item.email.toLowerCase() === email ||
+        (item.userPrincipalName || "").toLowerCase() === email ||
+        item.id === user.id,
+    );
+    if (u) {
+      u.setupPasswordToken = token;
+      u.setupPasswordExpires = expiresAt;
+      if (typeof u.isPasswordSet !== "boolean") {
+        u.isPasswordSet = false;
+      }
+    }
+  };
+
+  if (demo) {
+    applyMemoryUpdate();
+    return { ok: true, token, expiresAt, user };
+  }
+
+  try {
+    const db = await database();
+    const emailRegex = new RegExp(`^${escapeRegex(email)}$`, "i");
+    await db.collection("users").updateOne(
+      {
+        $or: [
+          { email: emailRegex },
+          { userPrincipalName: emailRegex },
+          ...(user.id ? [{ id: user.id }] : []),
+        ],
+      },
+      {
+        $set: {
+          setupPasswordToken: token,
+          setupPasswordExpires: expiresAt,
+          isPasswordSet: false,
+          updatedAt: new Date(),
+        },
+      },
+    );
+    return { ok: true, token, expiresAt, user };
+  } catch (error) {
+    if (activateDemoFallback(error)) {
+      applyMemoryUpdate();
+      return { ok: true, token, expiresAt, user };
+    }
+    throw error;
+  }
+}
+
 export async function resetUserPasswordWithToken(
   token: string,
   newPasswordPlain: string,
@@ -510,36 +672,50 @@ export async function resetUserPasswordWithToken(
   const bcrypt = await import("bcryptjs");
   const hashedPassword = await bcrypt.hash(newPasswordPlain, 10);
 
+  const matchesValidToken = (item: User) => {
+    const validReset =
+      item.resetToken === token &&
+      item.resetTokenExpiry &&
+      new Date(item.resetTokenExpiry).getTime() > now.getTime();
+    const validSetup =
+      item.setupPasswordToken === token &&
+      item.setupPasswordExpires &&
+      new Date(item.setupPasswordExpires).getTime() > now.getTime();
+    return Boolean(validReset || validSetup);
+  };
+
   if (demo) {
     const store = memory();
-    const u = store.users.find(
-      (item) =>
-        item.resetToken === token &&
-        item.resetTokenExpiry &&
-        new Date(item.resetTokenExpiry).getTime() > now.getTime(),
-    );
+    const u = store.users.find(matchesValidToken);
     if (!u) {
       return {
         ok: false,
-        error: "ลิงก์รีเซ็ตรหัสผ่านไม่ถูกต้อง หรือหมดอายุแล้ว กรุณาส่งคำขอใหม่อีกครั้ง",
+        error:
+          "ลิงก์ตั้งรหัสผ่านไม่ถูกต้อง หรือหมดอายุแล้ว กรุณาส่งคำขอใหม่อีกครั้ง",
       };
     }
     u.password = hashedPassword;
+    u.isPasswordSet = true;
     u.resetToken = null;
     u.resetTokenExpiry = null;
+    u.setupPasswordToken = null;
+    u.setupPasswordExpires = null;
     return { ok: true };
   }
 
   try {
     const db = await database();
     const user = await db.collection("users").findOne({
-      resetToken: token,
-      resetTokenExpiry: { $gt: now },
+      $or: [
+        { resetToken: token, resetTokenExpiry: { $gt: now } },
+        { setupPasswordToken: token, setupPasswordExpires: { $gt: now } },
+      ],
     });
     if (!user) {
       return {
         ok: false,
-        error: "ลิงก์รีเซ็ตรหัสผ่านไม่ถูกต้อง หรือหมดอายุแล้ว กรุณาส่งคำขอใหม่อีกครั้ง",
+        error:
+          "ลิงก์ตั้งรหัสผ่านไม่ถูกต้อง หรือหมดอายุแล้ว กรุณาส่งคำขอใหม่อีกครั้ง",
       };
     }
     await db.collection("users").updateOne(
@@ -547,8 +723,11 @@ export async function resetUserPasswordWithToken(
       {
         $set: {
           password: hashedPassword,
+          isPasswordSet: true,
           resetToken: null,
           resetTokenExpiry: null,
+          setupPasswordToken: null,
+          setupPasswordExpires: null,
           updatedAt: new Date(),
         },
       },
@@ -557,21 +736,20 @@ export async function resetUserPasswordWithToken(
   } catch (error) {
     if (activateDemoFallback(error)) {
       const store = memory();
-      const u = store.users.find(
-        (item) =>
-          item.resetToken === token &&
-          item.resetTokenExpiry &&
-          new Date(item.resetTokenExpiry).getTime() > now.getTime(),
-      );
+      const u = store.users.find(matchesValidToken);
       if (!u) {
         return {
           ok: false,
-          error: "ลิงก์รีเซ็ตรหัสผ่านไม่ถูกต้อง หรือหมดอายุแล้ว กรุณาส่งคำขอใหม่อีกครั้ง",
+          error:
+            "ลิงก์ตั้งรหัสผ่านไม่ถูกต้อง หรือหมดอายุแล้ว กรุณาส่งคำขอใหม่อีกครั้ง",
         };
       }
       u.password = hashedPassword;
+      u.isPasswordSet = true;
       u.resetToken = null;
       u.resetTokenExpiry = null;
+      u.setupPasswordToken = null;
+      u.setupPasswordExpires = null;
       return { ok: true };
     }
     throw error;
@@ -855,13 +1033,15 @@ export async function deleteUser(userId: string) {
 export async function getProgress(userId: string): Promise<Progress[]> {
   let progress: Progress[];
   let videos: VideoProgress[];
+  let pdfs: PdfProgress[];
   if (demo) {
     progress = memory().progress.filter((p) => p.userId === userId);
     videos = memory().videoProgress.filter((p) => p.userId === userId);
+    pdfs = (memory().pdfProgress ?? []).filter((p) => p.userId === userId);
   } else {
     try {
       const db = await database();
-      [progress, videos] = await Promise.all([
+      [progress, videos, pdfs] = await Promise.all([
         db
           .collection<Progress>("progress")
           .find({ userId }, { projection: { _id: 0 } })
@@ -870,11 +1050,16 @@ export async function getProgress(userId: string): Promise<Progress[]> {
           .collection<VideoProgress>("video_progress")
           .find({ userId }, { projection: { _id: 0 } })
           .toArray(),
+        db
+          .collection<PdfProgress>("pdf_progress")
+          .find({ userId }, { projection: { _id: 0 } })
+          .toArray(),
       ]);
     } catch (error) {
       if (!activateDemoFallback(error)) throw error;
       progress = memory().progress.filter((p) => p.userId === userId);
       videos = memory().videoProgress.filter((p) => p.userId === userId);
+      pdfs = (memory().pdfProgress ?? []).filter((p) => p.userId === userId);
     }
   }
   const courses = await allCourses();
@@ -882,10 +1067,88 @@ export async function getProgress(userId: string): Promise<Progress[]> {
     const hydrated = {
       ...item,
       videoProgress: videos.filter((video) => video.courseId === item.courseId),
+      pdfProgress: pdfs.filter((pdf) => pdf.courseId === item.courseId),
     };
     const course = courses.find((c) => c.id === item.courseId);
     return course ? normalizeProgress(course, hydrated) : hydrated;
   });
+}
+export async function savePdfProgress(
+  userId: string,
+  courseId: string,
+  lessonId: string,
+  completedPages: number[],
+  lastPage: number,
+  totalPages: number,
+): Promise<PdfProgress> {
+  if (demo) {
+    const store = memory();
+    if (!store.pdfProgress) store.pdfProgress = [];
+    const records = store.pdfProgress;
+    const index = records.findIndex(
+      (item) =>
+        item.userId === userId &&
+        item.courseId === courseId &&
+        item.lessonId === lessonId,
+    );
+    const result = updatePdfProgress(
+      records[index],
+      completedPages,
+      lastPage,
+      totalPages,
+      userId,
+      courseId,
+      lessonId,
+    );
+    if (index >= 0) records[index] = result;
+    else records.push(result);
+    await saveProgress(userId, courseId, result.completed ? { lessonId } : {});
+    return result;
+  }
+
+  const collection = (await database()).collection<PdfProgress>("pdf_progress");
+  await collection.createIndex(
+    { userId: 1, courseId: 1, lessonId: 1 },
+    { unique: true },
+  );
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const existing = await collection.findOne(
+      { userId, courseId, lessonId },
+      { projection: { _id: 0 } },
+    );
+    const result = updatePdfProgress(
+      existing ?? undefined,
+      completedPages,
+      lastPage,
+      totalPages,
+      userId,
+      courseId,
+      lessonId,
+    );
+    if (!existing) {
+      try {
+        await collection.insertOne(result);
+      } catch (error) {
+        if (
+          !(error instanceof Error) ||
+          !("code" in error) ||
+          error.code !== 11000
+        )
+          throw error;
+        continue;
+      }
+    } else {
+      const { revision: _previousRevision, ...fields } = result;
+      const updated = await collection.updateOne(
+        { userId, courseId, lessonId, revision: existing.revision },
+        { $set: fields, $inc: { revision: 1 } },
+      );
+      if (!updated.modifiedCount) continue;
+    }
+    await saveProgress(userId, courseId, result.completed ? { lessonId } : {});
+    return result;
+  }
+  throw new Error("ไม่สามารถบันทึกความคืบหน้าการอ่านเอกสารได้ กรุณาลองอีกครั้ง");
 }
 export async function saveVideoProgress(
   userId: string,
@@ -980,6 +1243,8 @@ export async function saveProgress(
       p.passed = true;
       p.completedAt ??= new Date().toISOString();
     }
+    if (typeof update.quizScore === "number") p.quizScore = update.quizScore;
+    if (typeof update.quizTotal === "number") p.quizTotal = update.quizTotal;
     return;
   }
   const db = await database();
@@ -992,6 +1257,8 @@ export async function saveProgress(
       passed: true,
       completedAt: new Date().toISOString(),
     });
+  if (typeof update.quizScore === "number") fields.quizScore = update.quizScore;
+  if (typeof update.quizTotal === "number") fields.quizTotal = update.quizTotal;
   const changes: UpdateFilter<Progress> = {
     $set: fields,
     $setOnInsert: update.lessonId
@@ -1041,12 +1308,17 @@ export async function report(): Promise<UserReport[]> {
   let users: User[];
   let progress: Progress[];
   let videos: VideoProgress[];
+  let pdfs: PdfProgress[];
   if (demo) {
-    ({ users, progress, videoProgress: videos } = memory());
+    const mem = memory();
+    users = mem.users;
+    progress = mem.progress;
+    videos = mem.videoProgress;
+    pdfs = mem.pdfProgress ?? [];
   } else {
     try {
       const db = await database();
-      [users, progress, videos] = await Promise.all([
+      [users, progress, videos, pdfs] = await Promise.all([
         db
           .collection<User>("users")
           .find({}, { projection: { _id: 0, password: 0 } })
@@ -1059,10 +1331,18 @@ export async function report(): Promise<UserReport[]> {
           .collection<VideoProgress>("video_progress")
           .find({}, { projection: { _id: 0 } })
           .toArray(),
+        db
+          .collection<PdfProgress>("pdf_progress")
+          .find({}, { projection: { _id: 0 } })
+          .toArray(),
       ]);
     } catch (error) {
       if (!activateDemoFallback(error)) throw error;
-      ({ users, progress, videoProgress: videos } = memory());
+      const mem = memory();
+      users = mem.users;
+      progress = mem.progress;
+      videos = mem.videoProgress;
+      pdfs = mem.pdfProgress ?? [];
     }
   }
   const courses = await allCourses();
@@ -1089,6 +1369,12 @@ export async function report(): Promise<UserReport[]> {
                 (video.userId === uid ||
                   (u.azureId && video.userId === u.azureId)) &&
                 video.courseId === item.courseId,
+            ),
+            pdfProgress: pdfs.filter(
+              (pdf) =>
+                (pdf.userId === uid ||
+                  (u.azureId && pdf.userId === u.azureId)) &&
+                pdf.courseId === item.courseId,
             ),
           };
           const course = courses.find((c) => c.id === item.courseId);

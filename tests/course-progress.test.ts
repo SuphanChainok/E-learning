@@ -63,3 +63,55 @@ test("old text completions cannot unlock newly attached video lessons", () => {
   assert.deepEqual(partial.completed, ["a"]);
   assert.equal(partial.passed, false);
 });
+
+test("PDF lesson completion at 100% automatically marks lesson done in normalizeProgress and courseProgress", () => {
+  const pdfCourse = {
+    lessons: [
+      { id: "pdf-1", type: "pdf", minutes: 3, pdfUrl: "/uploads/pdfs/doc.pdf" },
+    ],
+  } as PublicCourse;
+
+  const partialPdf: Progress = {
+    userId: "u",
+    courseId: "c-pdf",
+    completed: [],
+    passed: false,
+    pdfProgress: [
+      {
+        userId: "u",
+        courseId: "c-pdf",
+        lessonId: "pdf-1",
+        completedPages: [1],
+        lastPage: 1,
+        totalPages: 2,
+        progressPercent: 50,
+        completed: false,
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        revision: 1,
+      },
+    ],
+  };
+
+  assert.deepEqual(normalizeProgress(pdfCourse, partialPdf).completed, []);
+  assert.equal(courseProgress(pdfCourse, partialPdf).percent, 50);
+  assert.equal(courseProgress(pdfCourse, partialPdf).complete, false);
+
+  const completedPdf: Progress = {
+    ...partialPdf,
+    pdfProgress: [
+      {
+        ...partialPdf.pdfProgress![0],
+        completedPages: [1, 2],
+        lastPage: 2,
+        progressPercent: 100,
+        completed: true,
+        revision: 2,
+      },
+    ],
+  };
+
+  const normalized = normalizeProgress(pdfCourse, completedPdf);
+  assert.deepEqual(normalized.completed, ["pdf-1"]);
+  assert.equal(courseProgress(pdfCourse, normalized).percent, 100);
+  assert.equal(courseProgress(pdfCourse, normalized).complete, true);
+});

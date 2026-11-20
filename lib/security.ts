@@ -5,6 +5,8 @@ import {
   type Company,
   type Role,
   type PrimaryRole,
+  type LessonType,
+  normalizeCompanyCode,
   normalizeRole,
 } from "./types.ts";
 import {
@@ -39,16 +41,18 @@ export function verifyPassword(password: string, stored: string): boolean {
     return false;
   }
 }
-const localSecret = (globalThis.aagLocalSecret ??=
-  randomBytes(48).toString("hex"));
+const DEFAULT_PERSISTENT_SECRET =
+  "aag-group-enterprise-learning-persistent-session-secret-key-2026";
 function secret() {
-  const value = process.env.SESSION_SECRET;
+  const value = process.env.SESSION_SECRET || process.env.NEXTAUTH_SECRET;
   if (
     process.env.NODE_ENV === "production" &&
     (!value || value.length < 32 || value.startsWith("replace-"))
   )
     throw new Error("Configure SESSION_SECRET");
-  return value || localSecret;
+  return value && !value.startsWith("replace-")
+    ? value
+    : DEFAULT_PERSISTENT_SECRET;
 }
 export function signSession(id: string, role?: Role): string {
   const body = Buffer.from(
@@ -144,6 +148,63 @@ export function validateCourse(value: unknown): CourseData {
     const minutes = Number(l.minutes);
     if (!Number.isFinite(minutes) || minutes < 1 || minutes > 600)
       throw new Error("ระยะเวลาบทเรียนต้องเป็น 1–600 นาที");
+
+    const lessonType: LessonType = l.type === "pdf" ? "pdf" : "video";
+    const pdfUrl = String(l.pdfUrl || "").trim();
+    const fileName =
+      typeof l.fileName === "string" && l.fileName.trim()
+        ? l.fileName.trim().slice(0, 200)
+        : undefined;
+    const fileSize =
+      typeof l.fileSize === "number" &&
+      Number.isFinite(l.fileSize) &&
+      l.fileSize >= 0
+        ? Math.round(l.fileSize)
+        : undefined;
+    const attachmentUrl =
+      typeof l.attachmentUrl === "string" && l.attachmentUrl.trim()
+        ? l.attachmentUrl.trim()
+        : undefined;
+
+    if (
+      attachmentUrl &&
+      !/^https:\/\/[^\s]+$/i.test(attachmentUrl) &&
+      !/^\/(pdfs|uploads\/pdfs)\/[a-zA-Z0-9._-]+\.pdf$/i.test(attachmentUrl)
+    ) {
+      throw new Error("ไฟล์แนบต้องเป็นลิงก์ HTTPS หรือไฟล์ PDF ในระบบเท่านั้น");
+    }
+
+    if (lessonType === "pdf") {
+      if (!pdfUrl) {
+        throw new Error(
+          `กรุณาอัปโหลดไฟล์ PDF หรือระบุลิงก์เอกสารในบทเรียนที่ ${i + 1}`,
+        );
+      }
+      if (
+        !/^https:\/\/[^\s]+$/i.test(pdfUrl) &&
+        !/^\/(pdfs|uploads\/pdfs)\/[a-zA-Z0-9._-]+\.pdf$/i.test(pdfUrl)
+      ) {
+        throw new Error(
+          "ใช้ลิงก์ HTTPS หรือไฟล์ PDF ที่อัปโหลดใน /pdfs/ เท่านั้น",
+        );
+      }
+      return {
+        id:
+          typeof l.id === "string" && l.id.trim()
+            ? l.id.trim()
+            : "lesson-" + (i + 1),
+        title: l.title.trim().slice(0, 150),
+        content: l.content,
+        minutes,
+        type: "pdf" as const,
+        videoUrl: "",
+        pdfUrl,
+        ...(fileName ? { fileName } : {}),
+        ...(fileSize !== undefined ? { fileSize } : {}),
+        ...(attachmentUrl ? { attachmentUrl } : {}),
+      };
+    }
+
     const videoUrl = String(l.videoUrl || "");
     if (
       videoUrl &&
@@ -160,41 +221,89 @@ export function validateCourse(value: unknown): CourseData {
     )
       throw new Error("กรุณาระบุความยาววิดีโอ 1–86,400 วินาที");
     return {
-      id: "lesson-" + (i + 1),
+      id:
+        typeof l.id === "string" && l.id.trim()
+          ? l.id.trim()
+          : "lesson-" + (i + 1),
       title: l.title.trim().slice(0, 150),
       content: l.content,
       minutes,
+      ...(l.type === "video" ? { type: "video" as const } : {}),
       videoUrl,
       ...(videoUrl ? { videoDurationSeconds } : {}),
+      ...(pdfUrl ? { pdfUrl } : {}),
+      ...(fileName ? { fileName } : {}),
+      ...(fileSize !== undefined ? { fileSize } : {}),
+      ...(attachmentUrl ? { attachmentUrl } : {}),
     };
   });
-  const q = input.quiz as Record<string, unknown> | undefined;
-  if (
-    !q ||
-    typeof q.question !== "string" ||
-    !q.question.trim() ||
-    q.question.length > 500 ||
-    !Array.isArray(q.options) ||
-    q.options.length !== 3 ||
-    q.options.some(
-      (x) => typeof x !== "string" || !x.trim() || x.length > 300,
-    ) ||
-    typeof q.answer !== "number" ||
-    !Number.isInteger(q.answer) ||
-    q.answer < 0 ||
-    q.answer > 2
-  )
-    throw new Error("กรุณากรอกคำถาม ตัวเลือก 3 ข้อ และคำตอบที่ถูกต้อง");
+  const validateSingleQuiz = (raw: unknown, index?: number) => {
+    const qObj = raw as Record<string, unknown> | undefined;
+    const rawAnswer =
+      typeof qObj?.answer === "number"
+        ? qObj.answer
+        : typeof qObj?.correctAnswer === "number"
+          ? qObj.correctAnswer
+          : typeof qObj?.answerIndex === "number"
+            ? qObj.answerIndex
+            : undefined;
+    const quizLabel =
+      typeof index === "number" ? `ข้อสอบข้อที่ ${index + 1}` : "แบบทดสอบ";
+    if (
+      !qObj ||
+      typeof qObj.question !== "string" ||
+      !qObj.question.trim() ||
+      qObj.question.length > 500 ||
+      !Array.isArray(qObj.options) ||
+      qObj.options.length < 2 ||
+      qObj.options.length > 6 ||
+      qObj.options.some(
+        (x) => typeof x !== "string" || !x.trim() || x.length > 300,
+      ) ||
+      typeof rawAnswer !== "number" ||
+      !Number.isInteger(rawAnswer) ||
+      rawAnswer < 0 ||
+      rawAnswer >= qObj.options.length
+    ) {
+      throw new Error(
+        `กรุณากรอกคำถาม ตัวเลือก และคำตอบที่ถูกต้องของ${quizLabel}`,
+      );
+    }
+    return {
+      question: qObj.question.trim(),
+      options: (qObj.options as string[]).map((opt) => opt.trim()),
+      answer: rawAnswer,
+    };
+  };
+
+  const validatedQuizzes =
+    Array.isArray(input.quizzes) && input.quizzes.length > 0
+      ? input.quizzes.slice(0, 100).map((item, idx) => validateSingleQuiz(item, idx))
+      : undefined;
+  const validatedQuiz = validatedQuizzes
+    ? validatedQuizzes[0]
+    : validateSingleQuiz(input.quiz);
+
+  const rawCompanyInput =
+    (typeof input.company === "string" && input.company.trim()
+      ? input.company
+      : "") ||
+    (typeof input.companyCode === "string" && input.companyCode.trim()
+      ? input.companyCode
+      : "") ||
+    (typeof input.companyId === "string" && input.companyId.trim()
+      ? input.companyId
+      : "");
+  const normalizedCompany = normalizeCompanyCode(rawCompanyInput).slice(0, 50);
+  const resolvedCompany: Company = (normalizedCompany || "AGE") as Company;
+
   return {
     title: input.title.trim(),
     description: String(input.description || "").slice(0, 1000),
     category: String(input.category || "พัฒนาตนเอง").slice(0, 60),
-    company: ["ABM", "AGE", "AAG+"].includes(String(input.company))
-      ? (input.company as Company)
-      : "AGE",
-    companyId: typeof input.companyId === "string" && input.companyId.trim()
-      ? input.companyId.trim()
-      : (["ABM", "AGE", "AAG+"].includes(String(input.company)) ? String(input.company) : "AGE"),
+    company: resolvedCompany,
+    companyId: resolvedCompany,
+    companyCode: resolvedCompany,
     thumbnail:
       typeof input.thumbnail === "string" && input.thumbnail.trim()
         ? input.thumbnail.trim()
@@ -213,7 +322,8 @@ export function validateCourse(value: unknown): CourseData {
       : "all",
     duration: lessons.reduce((a, l) => a + l.minutes, 0),
     lessons,
-    quiz: { question: q.question, options: q.options, answer: q.answer },
+    quiz: validatedQuiz,
+    ...(validatedQuizzes ? { quizzes: validatedQuizzes } : {}),
     createdAt:
       typeof input.createdAt === "string" && input.createdAt.trim()
         ? input.createdAt.trim()

@@ -1,5 +1,5 @@
 "use client";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   BookOpen,
   Search,
@@ -33,6 +33,7 @@ export interface CatalogViewProps {
   setQuery: (q: string) => void;
   category: string;
   setCategory: (cat: string) => void;
+  dynamicCategories?: string[];
   percent: (c: PublicCourse) => number;
   openCourse: (c: PublicCourse, lessonIndex?: number) => void;
 }
@@ -44,6 +45,7 @@ export default function CatalogView({
   setQuery,
   category,
   setCategory,
+  dynamicCategories,
   percent,
   openCourse,
 }: CatalogViewProps) {
@@ -51,6 +53,28 @@ export default function CatalogView({
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [sortBy, setSortBy] = useState<SortOption>("latest");
   const [flippedCardId, setFlippedCardId] = useState<string | null>(null);
+  const [fetchedCategories, setFetchedCategories] = useState<string[]>([]);
+
+  useEffect(() => {
+    if (dynamicCategories && dynamicCategories.length > 0) return;
+    let cancelled = false;
+    const url = activeCompany
+      ? `/api/categories?company=${encodeURIComponent(activeCompany)}`
+      : "/api/categories";
+    fetch(url, { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled || !data?.ok) return;
+        const names: string[] = Array.isArray(data.names)
+          ? data.names.map(String).filter(Boolean)
+          : [];
+        setFetchedCategories(names);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeCompany, dynamicCategories]);
 
   // Sort courses with the latest created courses first
   const companyCourses = useMemo(() => {
@@ -94,19 +118,30 @@ export default function CatalogView({
     };
   }, [companyCourses, percent]);
 
-  // Derive categories dynamically with counts from the active company's actual courses
+  // รวมรายชื่อหมวดหมู่แบบ Dynamic จาก GET /api/categories และหมวดหมู่ที่มีอยู่ในคอร์สจริง พร้อมตัวเลขจำนวนคอร์ส
   const categoryItems = useMemo(() => {
     const counts = new Map<string, number>();
     for (const course of companyCourses) {
-      if (course.category) {
-        counts.set(course.category, (counts.get(course.category) || 0) + 1);
+      const cat = (course.category || "").trim();
+      if (cat && cat !== "ทั้งหมด") {
+        counts.set(cat, (counts.get(cat) || 0) + 1);
       }
     }
+    const apiNames =
+      dynamicCategories && dynamicCategories.length > 0
+        ? dynamicCategories
+        : fetchedCategories;
+    const mergedNames = Array.from(
+      new Set([
+        ...apiNames.map((n) => n.trim()).filter((n) => Boolean(n) && n !== "ทั้งหมด"),
+        ...Array.from(counts.keys()),
+      ]),
+    );
     return [
       { name: "ทั้งหมด", count: companyCourses.length },
-      ...Array.from(counts.entries()).map(([name, count]) => ({ name, count })),
+      ...mergedNames.map((name) => ({ name, count: counts.get(name) || 0 })),
     ];
-  }, [companyCourses]);
+  }, [companyCourses, dynamicCategories, fetchedCategories]);
 
   // Apply progress status filter & sort preference cleanly on top of parent search/category filters
   const displayCourses = useMemo(() => {
@@ -281,7 +316,7 @@ export default function CatalogView({
           </div>
         </div>
 
-        <div className="course-grid">
+        <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 sm:gap-4">
           {displayCourses.map((c, index) => (
             <CourseCard
               key={c.id}

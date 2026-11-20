@@ -1,29 +1,20 @@
 "use client";
 
 import { useState, useEffect, type FormEvent } from "react";
-import Image from "next/image";
 import {
   User as UserIcon,
-  Mail,
   Building2,
   ShieldCheck,
   Lock,
-  CheckCircle2,
   Loader2,
   KeyRound,
-  UserCheck,
   X,
   Shield,
-  Sparkles,
   Check,
+  Save,
+  AlertCircle,
 } from "lucide-react";
-import {
-  type PublicUser,
-  type View,
-  COMPANIES_INFO,
-  getRoleLabel,
-  normalizeRole,
-} from "../../lib/types";
+import { type PublicUser, type View, getRoleLabel } from "../../lib/types";
 
 export interface ProfileModalProps {
   isOpen: boolean;
@@ -38,6 +29,18 @@ export interface ProfileModalProps {
 
 type TabType = "edit" | "password";
 
+function getAuthHeaders(): Record<string, string> {
+  const token =
+    typeof window !== "undefined"
+      ? window.localStorage.getItem("aag_auth_token") || ""
+      : "";
+  return {
+    "Content-Type": "application/json",
+    "bypass-tunnel-reminder": "true",
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
+}
+
 export default function ProfileModal({
   isOpen,
   onClose,
@@ -49,36 +52,49 @@ export default function ProfileModal({
   // State สำหรับฟอร์มแก้ไขข้อมูลส่วนตัว
   const [name, setName] = useState(user.name || "");
   const [profileBusy, setProfileBusy] = useState(false);
-  const [profileMsg, setProfileMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [profileMsg, setProfileMsg] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
 
   // State สำหรับฟอร์มเปลี่ยนรหัสผ่าน
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [passBusy, setPassBusy] = useState(false);
-  const [passMsg, setPassMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [passMsg, setPassMsg] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
 
   // Sync user name
   useEffect(() => {
     setName(user.name || "");
   }, [user.name]);
 
-  // Handle ESC key
+  // Handle ESC key & lock body scroll while open
   useEffect(() => {
     if (!isOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", handleKeyDown);
+    };
   }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
-  const roleKey = normalizeRole(user.role);
-  const companyConfig = user.company ? COMPANIES_INFO[user.company] : null;
+  const companyLabel = user.company || user.companyId || "";
+  const avatarInitials = user.name
+    ? user.name.trim().slice(0, 2).toUpperCase()
+    : "AG";
 
-  // บันทึกแก้ไขชื่อ-นามสกุล
+  // บันทึกแก้ไขชื่อ-นามสกุล (คง Logic เดิมทั้งหมด)
   async function handleUpdateProfile(e: FormEvent) {
     e.preventDefault();
     setProfileBusy(true);
@@ -87,25 +103,30 @@ export default function ProfileModal({
     try {
       const res = await fetch("/api/users/profile", {
         method: "PUT",
-        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        headers: getAuthHeaders(),
         body: JSON.stringify({ name }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "อัปเดตข้อมูลไม่สำเร็จ");
 
-      setProfileMsg({ type: "success", text: "บันทึกข้อมูลส่วนตัวเรียบร้อยแล้ว" });
+      setProfileMsg({
+        type: "success",
+        text: "บันทึกข้อมูลส่วนตัวเรียบร้อยแล้ว",
+      });
       setUser({ ...user, name });
     } catch (err: unknown) {
       setProfileMsg({
         type: "error",
-        text: err instanceof Error ? err.message : "เกิดข้อผิดพลาดในการบันทึก",
+        text:
+          err instanceof Error ? err.message : "เกิดข้อผิดพลาดในการบันทึก",
       });
     } finally {
       setProfileBusy(false);
     }
   }
 
-  // บันทึกเปลี่ยนรหัสผ่าน
+  // บันทึกเปลี่ยนรหัสผ่าน (คง Logic เดิมทั้งหมด)
   async function handleChangePassword(e: FormEvent) {
     e.preventDefault();
     setPassBusy(true);
@@ -118,7 +139,10 @@ export default function ProfileModal({
     }
 
     if (newPassword.length < 6) {
-      setPassMsg({ type: "error", text: "รหัสผ่านใหม่ต้องมีความยาวอย่างน้อย 6 ตัวอักษร" });
+      setPassMsg({
+        type: "error",
+        text: "รหัสผ่านใหม่ต้องมีความยาวอย่างน้อย 6 ตัวอักษร",
+      });
       setPassBusy(false);
       return;
     }
@@ -126,7 +150,8 @@ export default function ProfileModal({
     try {
       const res = await fetch("/api/users/change-password", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        headers: getAuthHeaders(),
         body: JSON.stringify({ currentPassword, newPassword, confirmPassword }),
       });
       const data = await res.json();
@@ -139,7 +164,10 @@ export default function ProfileModal({
     } catch (err: unknown) {
       setPassMsg({
         type: "error",
-        text: err instanceof Error ? err.message : "เกิดข้อผิดพลาดในการเปลี่ยนรหัสผ่าน",
+        text:
+          err instanceof Error
+            ? err.message
+            : "เกิดข้อผิดพลาดในการเปลี่ยนรหัสผ่าน",
       });
     } finally {
       setPassBusy(false);
@@ -148,295 +176,344 @@ export default function ProfileModal({
 
   return (
     <div
-      className="modal-overlay fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-md p-3 sm:p-4 overflow-y-auto animate-fade-in"
+      className="fixed inset-0 z-[110] bg-slate-950/45 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto animate-in fade-in duration-150"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
-      aria-labelledby="profile-modal-title"
+      aria-labelledby="profile-bento-title"
     >
+      {/* 1. กรอบ Modal หลัก (Soft Canvas Container) */}
       <div
-        className="modal-box relative bg-white rounded-3xl shadow-2xl w-full max-w-xl overflow-hidden border border-slate-100 flex flex-col max-h-[90vh] my-auto animate-scale-up"
+        className="w-full max-w-lg bg-[#F4F6F8] rounded-3xl shadow-2xl border border-white/60 p-4 sm:p-5 space-y-3.5 relative my-auto max-h-[92vh] overflow-y-auto animate-in zoom-in-95 duration-150"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* ========================================================
-            1. Hero Banner ด้านบน (Gradient & Decorative Pattern)
-           ======================================================== */}
-        <div className="relative h-24 sm:h-28 bg-gradient-to-r from-emerald-800 via-teal-800 to-slate-900 overflow-hidden shrink-0">
-          {/* Decorative Circles */}
-          <div className="absolute -top-10 -right-10 w-40 h-40 rounded-full bg-white/5 blur-2xl" />
-          <div className="absolute -bottom-10 left-10 w-32 h-32 rounded-full bg-emerald-500/10 blur-xl" />
-
-          {/* Close Button on Banner */}
+        {/* Minimal Top Bar */}
+        <div className="flex items-center justify-between px-1">
+          <h2
+            id="profile-bento-title"
+            className="text-sm font-bold text-slate-700 m-0"
+          >
+            โปรไฟล์และบัญชีผู้ใช้
+          </h2>
           <button
             type="button"
             onClick={onClose}
-            className="absolute top-3.5 right-3.5 w-8 h-8 rounded-full bg-black/25 hover:bg-black/45 text-white/90 hover:text-white backdrop-blur-sm flex items-center justify-center transition cursor-pointer z-10"
             aria-label="ปิดหน้าต่าง"
+            className="w-8 h-8 rounded-full bg-white text-slate-400 hover:text-slate-700 shadow-xs border border-slate-200/60 ring-1 ring-inset ring-slate-200/60 flex items-center justify-center transition-all cursor-pointer"
           >
-            <X size={17} />
+            <X size={16} />
           </button>
         </div>
 
-        {/* ========================================================
-            2. ส่วนข้อมูลผู้ใช้งาน (Avatar ซ้อนบน Banner + Profile Overview)
-           ======================================================== */}
-        <div className="px-5 sm:px-7 -mt-10 sm:-mt-12 shrink-0">
-          <div className="flex items-end justify-between gap-3">
-            {/* Avatar Circle ใหญ่คมชัด */}
-            <div className="relative w-20 h-20 sm:w-22 sm:h-22 rounded-full bg-gradient-to-br from-emerald-600 via-emerald-700 to-teal-900 text-white flex items-center justify-center text-2xl sm:text-3xl font-extrabold shadow-lg border-4 border-white shrink-0">
-              {user.name ? user.name.slice(0, 2).toUpperCase() : "AG"}
-              <div
-                className="absolute bottom-0 right-0 w-6 h-6 bg-emerald-500 border-2 border-white rounded-full flex items-center justify-center shadow-xs"
-                title="บัญชีที่ผ่านการยืนยันแล้ว"
-              >
-                <CheckCircle2 size={13} className="text-white" />
+        {/* ================================================================
+            2. Bento Card ใบที่ 1: บัตรพนักงานดิจิทัล (Digital Corporate ID Card)
+           ================================================================ */}
+        <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-emerald-900 via-emerald-800 to-teal-900 p-5 text-white shadow-md">
+          {/* แสงฟุ้งตกแต่งมุมขวาบน */}
+          <div
+            aria-hidden="true"
+            className="absolute -right-8 -top-8 w-32 h-32 rounded-full bg-emerald-400/20 blur-2xl pointer-events-none"
+          />
+          <div
+            aria-hidden="true"
+            className="absolute -left-6 -bottom-10 w-28 h-28 rounded-full bg-teal-300/10 blur-2xl pointer-events-none"
+          />
+
+          <div className="relative z-10 flex items-center justify-between gap-4">
+            {/* ฝั่งซ้าย: Avatar กระจกฝ้า + ชื่อ + อีเมล */}
+            <div className="flex items-center gap-3.5 min-w-0 flex-1">
+              <div className="w-14 h-14 rounded-2xl bg-white/15 backdrop-blur-md border border-white/25 text-white text-xl font-bold flex items-center justify-center shrink-0 select-none">
+                {avatarInitials}
+              </div>
+              <div className="min-w-0 flex-1">
+                <p
+                  className="text-lg font-bold tracking-tight truncate m-0 leading-snug"
+                  title={user.name}
+                >
+                  {user.name}
+                </p>
+                <p
+                  className="text-xs text-emerald-100/80 truncate mt-0.5 m-0"
+                  title={user.email}
+                >
+                  {user.email}
+                </p>
               </div>
             </div>
 
-            {/* กล่องสังกัดบริษัทมุมขวาบน */}
-            {companyConfig && (
-              <div className="flex items-center gap-2 px-3 py-1.5 bg-slate-50 border border-slate-200/80 rounded-2xl shadow-2xs mb-1">
-                <div className="w-6 h-6 bg-white rounded-lg p-0.5 border border-slate-200/60 flex items-center justify-center shrink-0">
-                  <Image
-                    src={companyConfig.logoPath}
-                    alt={companyConfig.name}
-                    width={20}
-                    height={20}
-                    className="object-contain"
-                  />
-                </div>
-                <span className="text-xs font-bold text-slate-800 truncate">
-                  {companyConfig.name}
-                </span>
-              </div>
-            )}
-          </div>
-
-          {/* ชื่อ, อีเมล และ ป้ายสถานะ */}
-          <div className="mt-3">
-            <h2 id="profile-modal-title" className="text-lg sm:text-xl font-bold text-slate-900 leading-tight">
-              {user.name}
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5 flex items-center gap-1.5 truncate">
-              <Mail size={13} className="text-slate-400 shrink-0" />
-              <span className="truncate">{user.email}</span>
-            </p>
-
-            {/* Badges Row */}
-            <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-slate-100 text-slate-700 text-[11px] font-semibold rounded-full border border-slate-200">
-                <ShieldCheck size={12} className="text-emerald-700" />
-                {getRoleLabel(user.role)}
-              </span>
-              {user.company && (
-                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-emerald-50 text-emerald-800 text-[11px] font-bold rounded-full border border-emerald-200/80">
-                  <Building2 size={11} />
-                  {user.company}
+            {/* ฝั่งขวา: ป้ายบริษัทและสิทธิ์แบบ Glass Pill เรียงแนวตั้งชิดขวา */}
+            <div className="flex flex-col items-end gap-1.5 shrink-0">
+              {companyLabel && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/15 backdrop-blur-md border border-white/20 text-[11px] font-semibold text-white whitespace-nowrap">
+                  <Building2 size={11} className="text-emerald-200 shrink-0" />
+                  <span>{companyLabel}</span>
                 </span>
               )}
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-teal-50 text-teal-700 text-[10px] font-medium rounded-full border border-teal-200/60">
-                <Sparkles size={10} className="text-amber-500" />
-                บัญชีองค์กร
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/15 backdrop-blur-md border border-white/20 text-[11px] font-semibold text-white whitespace-nowrap">
+                <ShieldCheck size={11} className="text-emerald-200 shrink-0" />
+                <span>{getRoleLabel(user.role)}</span>
               </span>
             </div>
           </div>
         </div>
 
-        {/* ========================================================
-            3. แท็บสลับ 2 โหมด: "แก้ไขข้อมูลส่วนตัว" และ "เปลี่ยนรหัสผ่าน"
-           ======================================================== */}
-        <div className="px-5 sm:px-7 mt-4 shrink-0">
-          <div className="bg-slate-100/80 p-1 rounded-2xl grid grid-cols-2 gap-1 border border-slate-200/50">
+        {/* ================================================================
+            3. Bento Card ใบที่ 2: การ์ดฟอร์มตั้งค่า (Floating White Form Card)
+           ================================================================ */}
+        <div className="bg-white rounded-2xl p-5 shadow-xs border border-slate-200/70 space-y-4">
+          {/* แท็บสลับเมนูแบบ Floating Pill */}
+          <div
+            role="tablist"
+            aria-label="เมนูตั้งค่าบัญชี"
+            className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl"
+          >
             <button
               type="button"
+              role="tab"
+              aria-selected={activeTab === "edit"}
               onClick={() => setActiveTab("edit")}
-              className={`flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer ${
+              className={
                 activeTab === "edit"
-                  ? "bg-white text-emerald-900 font-bold shadow-xs"
-                  : "text-slate-600 hover:text-slate-900 hover:bg-white/60"
-              }`}
+                  ? "bg-emerald-700 text-white shadow-xs rounded-lg py-2 px-3 text-xs sm:text-sm font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                  : "text-slate-600 hover:text-slate-900 rounded-lg py-2 px-3 text-xs sm:text-sm font-medium transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+              }
             >
-              <UserCheck size={16} className={activeTab === "edit" ? "text-emerald-700" : "text-slate-400"} />
+              <UserIcon size={15} className="shrink-0" />
               <span>แก้ไขข้อมูลส่วนตัว</span>
             </button>
 
             <button
               type="button"
+              role="tab"
+              aria-selected={activeTab === "password"}
               onClick={() => setActiveTab("password")}
-              className={`flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer ${
+              className={
                 activeTab === "password"
-                  ? "bg-white text-emerald-900 font-bold shadow-xs"
-                  : "text-slate-600 hover:text-slate-900 hover:bg-white/60"
-              }`}
+                  ? "bg-emerald-700 text-white shadow-xs rounded-lg py-2 px-3 text-xs sm:text-sm font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                  : "text-slate-600 hover:text-slate-900 rounded-lg py-2 px-3 text-xs sm:text-sm font-medium transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+              }
             >
-              <KeyRound size={16} className={activeTab === "password" ? "text-emerald-700" : "text-slate-400"} />
+              <KeyRound size={15} className="shrink-0" />
               <span>เปลี่ยนรหัสผ่าน</span>
             </button>
           </div>
-        </div>
 
-        {/* ========================================================
-            4. ส่วนฟอร์มเนื้อหา (Scrollable ภายในถ้าจอเล็ก)
-           ======================================================== */}
-        <div className="flex-1 overflow-y-auto px-5 sm:px-7 py-4">
-          {/* TAB 1: แก้ไขข้อมูลส่วนตัว */}
-          {activeTab === "edit" && (
-            <form onSubmit={handleUpdateProfile} className="space-y-3.5 animate-in fade-in duration-150">
+          {/* ฟอร์มตามแท็บที่เลือก */}
+          {activeTab === "edit" ? (
+            <form
+              onSubmit={handleUpdateProfile}
+              className="space-y-3.5 animate-in fade-in duration-150"
+            >
               {profileMsg && (
                 <div
+                  role="status"
                   className={`p-3 rounded-xl text-xs sm:text-sm font-medium flex items-center gap-2 ${
                     profileMsg.type === "success"
-                      ? "bg-emerald-50 text-emerald-800 border border-emerald-200"
-                      : "bg-red-50 text-red-800 border border-red-200"
+                      ? "bg-emerald-50 text-emerald-800 ring-1 ring-inset ring-emerald-200/80"
+                      : "bg-rose-50 text-rose-800 ring-1 ring-inset ring-rose-200/80"
                   }`}
                 >
-                  {profileMsg.type === "success" && <Check size={16} className="text-emerald-600 shrink-0" />}
+                  {profileMsg.type === "success" ? (
+                    <Check size={15} className="text-emerald-600 shrink-0" />
+                  ) : (
+                    <AlertCircle size={15} className="text-rose-600 shrink-0" />
+                  )}
                   <span>{profileMsg.text}</span>
                 </div>
               )}
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                <label
+                  htmlFor="bento-fullname-input"
+                  className="block text-xs font-semibold text-slate-700 mb-1.5"
+                >
                   ชื่อ - นามสกุล
                 </label>
-                <div className="relative">
-                  <UserIcon className="absolute left-3.5 top-3 text-slate-400" size={17} />
-                  <input
-                    type="text"
-                    required
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="กรอกชื่อ-นามสกุลของคุณ"
-                    className="w-full pl-10 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 text-sm hover:border-slate-300 focus:bg-white focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20 outline-none transition"
-                  />
-                </div>
-                <span className="text-[11px] text-slate-400 block mt-1">
-                  ชื่อนี้จะใช้สำหรับการแสดงผลในระบบและบนใบประกาศนียบัตร
+                <input
+                  id="bento-fullname-input"
+                  type="text"
+                  required
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="กรอกชื่อ-นามสกุลของคุณ"
+                  className="w-full px-3.5 py-2.5 bg-slate-50/70 hover:bg-slate-50 focus:bg-white border border-slate-200 rounded-xl text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 outline-none transition-all"
+                />
+                <span className="text-[11px] text-slate-400 mt-1.5 block">
+                  ชื่อนี้จะใช้แสดงผลในระบบและพิมพ์บนใบประกาศนียบัตร
                 </span>
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1.5 flex items-center justify-between">
-                  <span>อีเมลองค์กร</span>
-                  <span className="text-[10px] font-normal text-slate-400">ล็อกตามระบบ</span>
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label
+                    htmlFor="bento-email-input"
+                    className="block text-xs font-semibold text-slate-700 m-0"
+                  >
+                    อีเมลองค์กร
+                  </label>
+                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-400 bg-slate-100 px-2 py-0.5 rounded-full">
+                    <Lock size={10} className="shrink-0" />
+                    <span>ล็อกตามระบบ</span>
+                  </span>
+                </div>
                 <div className="relative">
-                  <Mail className="absolute left-3.5 top-3 text-slate-400" size={17} />
                   <input
+                    id="bento-email-input"
                     type="email"
                     disabled
                     value={user.email}
-                    className="w-full pl-10 pr-4 py-2.5 bg-slate-100/90 border border-slate-200/80 rounded-xl text-slate-500 text-sm cursor-not-allowed outline-none"
+                    className="w-full pl-3.5 pr-10 py-2.5 bg-slate-100/80 border border-slate-200/80 rounded-xl text-sm text-slate-500 cursor-not-allowed outline-none"
+                  />
+                  <Lock
+                    size={14}
+                    className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
+                    aria-hidden="true"
                   />
                 </div>
               </div>
 
-              <div className="pt-2 flex items-center justify-end gap-2.5 border-t border-slate-100">
+              {/* ปุ่ม Action ด้านล่างอยู่ภายในการ์ดนี้เลย */}
+              <div className="pt-2 flex items-center justify-end gap-2">
                 <button
                   type="button"
                   onClick={onClose}
-                  className="py-2.5 px-4 text-slate-500 hover:text-slate-800 font-medium text-xs sm:text-sm cursor-pointer"
+                  className="px-4 py-2.5 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer"
                 >
-                  ปิด
+                  ยกเลิก
                 </button>
                 <button
                   type="submit"
                   disabled={profileBusy}
-                  className="inline-flex items-center justify-center gap-2 py-2.5 px-6 bg-gradient-to-r from-emerald-800 to-teal-800 hover:from-emerald-900 hover:to-teal-900 text-white font-bold rounded-xl transition shadow-md disabled:opacity-50 cursor-pointer text-xs sm:text-sm active:scale-[0.98]"
+                  className="px-5 py-2.5 rounded-xl text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 shadow-sm active:scale-[0.98] transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
                 >
-                  {profileBusy ? <Loader2 className="animate-spin" size={15} /> : "บันทึกการเปลี่ยนแปลง"}
+                  {profileBusy ? (
+                    <>
+                      <Loader2 className="animate-spin" size={15} />
+                      <span>กำลังบันทึก...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Save size={15} />
+                      <span>บันทึกการเปลี่ยนแปลง</span>
+                    </>
+                  )}
                 </button>
               </div>
             </form>
-          )}
-
-          {/* TAB 2: เปลี่ยนรหัสผ่าน */}
-          {activeTab === "password" && (
-            <form onSubmit={handleChangePassword} className="space-y-3 animate-in fade-in duration-150">
+          ) : (
+            <form
+              onSubmit={handleChangePassword}
+              className="space-y-3.5 animate-in fade-in duration-150"
+            >
               {passMsg && (
                 <div
+                  role="status"
                   className={`p-3 rounded-xl text-xs sm:text-sm font-medium flex items-center gap-2 ${
                     passMsg.type === "success"
-                      ? "bg-emerald-50 text-emerald-800 border border-emerald-200"
-                      : "bg-red-50 text-red-800 border border-red-200"
+                      ? "bg-emerald-50 text-emerald-800 ring-1 ring-inset ring-emerald-200/80"
+                      : "bg-rose-50 text-rose-800 ring-1 ring-inset ring-rose-200/80"
                   }`}
                 >
-                  {passMsg.type === "success" && <Check size={16} className="text-emerald-600 shrink-0" />}
+                  {passMsg.type === "success" ? (
+                    <Check size={15} className="text-emerald-600 shrink-0" />
+                  ) : (
+                    <AlertCircle size={15} className="text-rose-600 shrink-0" />
+                  )}
                   <span>{passMsg.text}</span>
                 </div>
               )}
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
+                <label
+                  htmlFor="bento-current-password"
+                  className="block text-xs font-semibold text-slate-700 mb-1.5"
+                >
                   รหัสผ่านปัจจุบัน
                 </label>
-                <div className="relative">
-                  <Lock className="absolute left-3.5 top-2.5 text-slate-400" size={16} />
-                  <input
-                    type="password"
-                    required
-                    value={currentPassword}
-                    onChange={(e) => setCurrentPassword(e.target.value)}
-                    placeholder="กรอกรหัสผ่านปัจจุบันของคุณ"
-                    className="w-full pl-10 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 text-sm hover:border-slate-300 focus:bg-white focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20 outline-none transition"
-                  />
-                </div>
+                <input
+                  id="bento-current-password"
+                  type="password"
+                  required
+                  autoComplete="current-password"
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  placeholder="กรอกรหัสผ่านปัจจุบันของคุณ"
+                  className="w-full px-3.5 py-2.5 bg-slate-50/70 hover:bg-slate-50 focus:bg-white border border-slate-200 rounded-xl text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 outline-none transition-all"
+                />
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
+                <label
+                  htmlFor="bento-new-password"
+                  className="block text-xs font-semibold text-slate-700 mb-1.5"
+                >
                   รหัสผ่านใหม่
                 </label>
-                <div className="relative">
-                  <Lock className="absolute left-3.5 top-2.5 text-slate-400" size={16} />
-                  <input
-                    type="password"
-                    required
-                    value={newPassword}
-                    onChange={(e) => setNewPassword(e.target.value)}
-                    placeholder="กำหนดรหัสผ่านใหม่ (อย่างน้อย 6 ตัวอักษร)"
-                    className="w-full pl-10 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 text-sm hover:border-slate-300 focus:bg-white focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20 outline-none transition"
-                  />
-                </div>
+                <input
+                  id="bento-new-password"
+                  type="password"
+                  required
+                  minLength={6}
+                  autoComplete="new-password"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="กำหนดรหัสผ่านใหม่ (อย่างน้อย 6 ตัวอักษร)"
+                  className="w-full px-3.5 py-2.5 bg-slate-50/70 hover:bg-slate-50 focus:bg-white border border-slate-200 rounded-xl text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 outline-none transition-all"
+                />
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
+                <label
+                  htmlFor="bento-confirm-password"
+                  className="block text-xs font-semibold text-slate-700 mb-1.5"
+                >
                   ยืนยันรหัสผ่านใหม่อีกครั้ง
                 </label>
-                <div className="relative">
-                  <Lock className="absolute left-3.5 top-2.5 text-slate-400" size={16} />
-                  <input
-                    type="password"
-                    required
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    placeholder="กรอกรหัสผ่านใหม่อีกครั้งเพื่อยืนยัน"
-                    className="w-full pl-10 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 text-sm hover:border-slate-300 focus:bg-white focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20 outline-none transition"
-                  />
-                </div>
+                <input
+                  id="bento-confirm-password"
+                  type="password"
+                  required
+                  minLength={6}
+                  autoComplete="new-password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="กรอกรหัสผ่านใหม่อีกครั้งเพื่อยืนยัน"
+                  className="w-full px-3.5 py-2.5 bg-slate-50/70 hover:bg-slate-50 focus:bg-white border border-slate-200 rounded-xl text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 outline-none transition-all"
+                />
               </div>
 
-              {/* Security Hint Box */}
-              <div className="p-2.5 bg-slate-50 border border-slate-200/70 rounded-xl flex items-center gap-2 text-xs text-slate-500">
-                <Shield size={15} className="text-emerald-700 shrink-0" />
-                <span>รหัสผ่านใหม่ควรผสมตัวอักษรและตัวเลขเพื่อความปลอดภัยสูงสุด</span>
+              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/70 flex items-center gap-2 text-xs text-slate-500">
+                <Shield size={14} className="text-emerald-700 shrink-0" />
+                <span>
+                  รหัสผ่านใหม่ควรผสมตัวอักษรและตัวเลขเพื่อความปลอดภัยสูงสุด
+                </span>
               </div>
 
-              <div className="pt-2 flex items-center justify-end gap-2.5 border-t border-slate-100">
+              {/* ปุ่ม Action ด้านล่างอยู่ภายในการ์ดนี้เลย */}
+              <div className="pt-2 flex items-center justify-end gap-2">
                 <button
                   type="button"
                   onClick={onClose}
-                  className="py-2.5 px-4 text-slate-500 hover:text-slate-800 font-medium text-xs sm:text-sm cursor-pointer"
+                  className="px-4 py-2.5 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer"
                 >
-                  ปิด
+                  ยกเลิก
                 </button>
                 <button
                   type="submit"
                   disabled={passBusy}
-                  className="inline-flex items-center justify-center gap-2 py-2.5 px-6 bg-gradient-to-r from-emerald-800 to-teal-800 hover:from-emerald-900 hover:to-teal-900 text-white font-bold rounded-xl transition shadow-md disabled:opacity-50 cursor-pointer text-xs sm:text-sm active:scale-[0.98]"
+                  className="px-5 py-2.5 rounded-xl text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 shadow-sm active:scale-[0.98] transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
                 >
-                  {passBusy ? <Loader2 className="animate-spin" size={15} /> : "เปลี่ยนรหัสผ่าน"}
+                  {passBusy ? (
+                    <>
+                      <Loader2 className="animate-spin" size={15} />
+                      <span>กำลังเปลี่ยนรหัสผ่าน...</span>
+                    </>
+                  ) : (
+                    <>
+                      <KeyRound size={15} />
+                      <span>เปลี่ยนรหัสผ่าน</span>
+                    </>
+                  )}
                 </button>
               </div>
             </form>

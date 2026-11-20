@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { readSessionPayload, signSession } from "../../../../lib/security.ts";
 import { database, memory, demo } from "../../../../lib/store.ts";
-import { User, Company } from "../../../../lib/types.ts";
+import { User, Company, normalizeCompanyCode } from "../../../../lib/types.ts";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -19,7 +19,9 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json();
-    const selectedCompany = String(body.company || "").trim() as Company;
+    const selectedCompany = normalizeCompanyCode(
+      body.company || body.companyCode || body.companyId,
+    ) as Company;
 
     if (!selectedCompany) {
       return NextResponse.json({ error: "กรุณาระบุบริษัทที่ต้องการเลือก" }, { status: 400 });
@@ -27,13 +29,24 @@ export async function POST(req: NextRequest) {
 
     // ตรวจสอบว่าบริษัทมีอยู่ในระบบ (Default หรือ Custom)
     const globals = globalThis as unknown as { aagCompanies?: { id: string }[] };
-    const validIds = new Set(["AGE", "AAG+", "ABM", ...(globals.aagCompanies || []).map((c) => c.id)]);
+    const validIds = new Set([
+      "AGE",
+      "AAG+",
+      "ABM",
+      ...(globals.aagCompanies || []).map((c) => normalizeCompanyCode(c.id)),
+    ]);
     if (!validIds.has(selectedCompany)) {
       // ตรวจสอบเพิ่มเติมใน DB ถ้ามี
       if (!demo) {
         try {
           const db = await database();
-          const found = await db.collection("companies").findOne({ id: selectedCompany });
+          const allDocs = await db
+            .collection("companies")
+            .find({}, { projection: { id: 1 } })
+            .toArray();
+          const found = allDocs.some(
+            (doc: any) => normalizeCompanyCode(doc.id) === selectedCompany,
+          );
           if (!found) {
             return NextResponse.json({ error: "ไม่พบบริษัทที่ระบุในระบบ" }, { status: 400 });
           }

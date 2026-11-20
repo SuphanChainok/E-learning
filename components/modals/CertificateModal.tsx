@@ -1,4 +1,5 @@
 "use client";
+import { useEffect } from "react";
 import Image from "next/image";
 import { Award, X, Printer, ShieldCheck } from "lucide-react";
 import {
@@ -8,6 +9,7 @@ import {
   type Company,
   COMPANIES_INFO,
 } from "../../lib/types";
+import { useCompany } from "../../lib/company-context";
 
 export interface CertificateModalProps {
   certificate: PublicCourse | null;
@@ -175,10 +177,22 @@ export default function CertificateModal({
   pFor,
   onClose,
 }: CertificateModalProps) {
+  const { companyInfo } = useCompany();
+
+  useEffect(() => {
+    if (!certificate) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [certificate, onClose]);
+
   if (!certificate) return null;
 
   const certCompany = (certificate.company || "AGE") as Company;
-  const certInfo = COMPANIES_INFO[certCompany] || COMPANIES_INFO.AGE;
+  const certInfo =
+    COMPANIES_INFO[certCompany] || companyInfo || COMPANIES_INFO.AGE;
   const theme = THEMES[certCompany] || THEMES.AGE;
 
   const completedDate = new Date(
@@ -192,7 +206,12 @@ export default function CertificateModal({
   const certCode = `CERT-${certificate.id.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8)}-${user.name.charCodeAt(0)}${String(pFor(certificate.id)?.completedAt || Date.now()).slice(-4)}`;
 
   return (
-    <div className="modal-backdrop overflow-y-auto p-4 sm:p-6 flex items-center justify-center">
+    <div
+      className="modal-backdrop overflow-y-auto p-4 sm:p-6 flex items-center justify-center"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div className="certificate-modal w-full max-w-[960px]">
         {/* Actions Bar (Excluded from printing) */}
         <div className="modal-actions flex items-center justify-between gap-3 mb-4">

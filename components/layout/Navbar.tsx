@@ -1,20 +1,35 @@
 "use client";
 import { useState, useRef, useEffect } from "react";
 import Image from "next/image";
-import { Menu, Check, Building2, Lock, Settings } from "lucide-react";
+import { usePathname } from "next/navigation";
+import {
+  Menu,
+  Check,
+  Building2,
+  Lock,
+  Settings,
+  BookOpen,
+  GitBranch,
+  ShieldCheck,
+  ChevronDown,
+  ChevronRight,
+} from "lucide-react";
 import {
   type PublicUser,
   type PublicCourse,
   type View,
-  type Company,
   COMPANIES_INFO,
   getRoleLabel,
   normalizeRole,
+  normalizeCompanyCode,
   isAdminRole,
 } from "../../lib/types";
 import { useCompany } from "../../lib/company-context";
 import type { NavItem } from "./Sidebar";
 import NotificationMenu from "./NotificationMenu";
+import ManualModal from "../modals/ManualModal";
+import RoleFlowModal from "../modals/RoleFlowModal";
+import PermissionsFlowModal from "../modals/PermissionsFlowModal";
 
 export interface DynamicCompanyItem {
   id: string;
@@ -57,11 +72,26 @@ export default function Navbar({
   openProfileModal,
   isCollapsed,
 }: NavbarProps) {
+  const pathname = usePathname() || "/";
   const roleKey = normalizeRole(user.role);
-  const { activeCompany, setActiveCompany, companyInfo, companies, allowedCompanies, canSwitch } =
-    useCompany();
+  const {
+    activeCompany,
+    setActiveCompany,
+    companyInfo,
+    companies,
+    allowedCompanies,
+    refreshCompanies,
+  } = useCompany();
+
   const [dropdownOpen, setDropdownOpen] = useState(false);
-  const [dynamicCompanies, setDynamicCompanies] = useState<DynamicCompanyItem[]>([]);
+  const [companySubOpen, setCompanySubOpen] = useState(false);
+  const [showManualModal, setShowManualModal] = useState(false);
+  const [showRoleFlowModal, setShowRoleFlowModal] = useState(false);
+  const [showPermissionsModal, setShowPermissionsModal] = useState(false);
+
+  const [dynamicCompanies, setDynamicCompanies] = useState<DynamicCompanyItem[]>(
+    [],
+  );
   const [isLoadingCompanies, setIsLoadingCompanies] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
@@ -71,7 +101,11 @@ export default function Navbar({
     fetch("/api/companies")
       .then((res) => res.json())
       .then((data) => {
-        if (data.ok && Array.isArray(data.companies) && data.companies.length > 0) {
+        if (
+          data.ok &&
+          Array.isArray(data.companies) &&
+          data.companies.length > 0
+        ) {
           setDynamicCompanies(data.companies);
         }
       })
@@ -91,13 +125,17 @@ export default function Navbar({
   useEffect(() => {
     if (dropdownOpen) {
       fetchCompanies();
+      void refreshCompanies();
     }
-  }, [dropdownOpen]);
+  }, [dropdownOpen, refreshCompanies]);
 
   // Close dropdown when clicking outside
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
-      if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
+      if (
+        dropdownRef.current &&
+        !dropdownRef.current.contains(event.target as Node)
+      ) {
         setDropdownOpen(false);
       }
     }
@@ -108,24 +146,26 @@ export default function Navbar({
   const isAdmin = isAdminRole(user.role);
 
   // แปลงรายการบริษัทจาก dynamicCompanies หรือ fallback ไปยัง default config
-  const companyOptions = dynamicCompanies.length > 0
-    ? dynamicCompanies.map((c) => ({
-        id: c.id,
-        name: c.name,
-        shortName: c.shortName || c.name,
-        description: c.desc || c.description || "",
-        logoUrl: c.logoUrl || c.logo || "",
-      }))
-    : companies.map((compId) => {
-        const info = COMPANIES_INFO[compId as keyof typeof COMPANIES_INFO];
-        return {
-          id: compId,
-          name: info?.fullName || compId,
-          shortName: info?.shortName || compId,
-          description: info?.description || "",
-          logoUrl: info?.logoPath || "/images/logos/age-logo.png",
-        };
-      });
+  const companyOptions =
+    dynamicCompanies.length > 0
+      ? dynamicCompanies.map((c) => ({
+          id: normalizeCompanyCode(c.id) || c.id,
+          name: c.name,
+          shortName: c.shortName || c.name,
+          description: c.desc || c.description || "",
+          logoUrl: c.logoUrl || c.logo || "",
+        }))
+      : companies.map((compId) => {
+          const normId = normalizeCompanyCode(compId) || compId;
+          const info = COMPANIES_INFO[normId as keyof typeof COMPANIES_INFO];
+          return {
+            id: normId,
+            name: info?.fullName || normId,
+            shortName: info?.shortName || normId,
+            description: info?.description || "",
+            logoUrl: info?.logoPath || "/images/logos/age-logo.png",
+          };
+        });
 
   return (
     <header
@@ -144,11 +184,43 @@ export default function Navbar({
           <Menu />
         </button>
 
-        <div className="breadcrumb flex items-center gap-2">
-          <span>{companyInfo.shortName || companyInfo.name}</span> <span>/</span>{" "}
-          <b>{selected ? "ห้องเรียน" : nav.find((n) => n[0] === view)?.[2]}</b>
+        <div className="breadcrumb flex items-center gap-1.5 sm:gap-2 truncate">
+          <span className="truncate">{companyInfo.shortName || companyInfo.name}</span>
+          <span>/</span>
+          {pathname.startsWith("/admin/reports") ? (
+            <>
+              <span className="text-slate-500">จัดการระบบ</span>
+              <span>/</span>
+              <b className="truncate">รายงานผู้เรียน</b>
+            </>
+          ) : pathname.startsWith("/admin/users") ? (
+            <>
+              <span className="text-slate-500">จัดการระบบ</span>
+              <span>/</span>
+              <b className="truncate">รายชื่อผู้ใช้งาน</b>
+            </>
+          ) : pathname.startsWith("/admin/companies") ? (
+            <>
+              <span className="text-slate-500">จัดการระบบ</span>
+              <span>/</span>
+              <b className="truncate">จัดการบริษัท</b>
+            </>
+          ) : pathname.startsWith("/admin/courses") ||
+            pathname === "/admin" ||
+            view === "admin" ? (
+            <>
+              <span className="text-slate-500">จัดการระบบ</span>
+              <span>/</span>
+              <b className="truncate">จัดการหลักสูตร</b>
+            </>
+          ) : (
+            <b className="truncate">
+              {selected ? "ห้องเรียน" : nav.find((n) => n[0] === view)?.[2]}
+            </b>
+          )}
         </div>
       </div>
+
       <div className="top-right flex items-center gap-2 sm:gap-3 flex-shrink-0">
         {demo && (
           <span className="demo-label hidden sm:inline-block">
@@ -157,106 +229,295 @@ export default function Navbar({
         )}
 
         {/* ระบบการแจ้งเตือน (Notification Dropdown) */}
-        <NotificationMenu />
+        <NotificationMenu navigate={navigate} />
 
-        {/* Company Switcher Dropdown with Gear Icon (ฟันเฟือง) */}
-        <div className="company-switcher-container" ref={dropdownRef}>
+        {/* ปุ่มไอคอนฟันเฟือง (Settings Menu: บริษัท, คู่มือ, Flow) */}
+        <div className="relative inline-block" ref={dropdownRef}>
           <button
             type="button"
-            className={`company-gear-btn flex items-center justify-center w-9 h-9 sm:w-10 sm:h-10 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 hover:text-slate-900 shadow-sm transition-all ${
-              dropdownOpen ? "border-emerald-600 ring-2 ring-emerald-500/20 text-emerald-700 bg-emerald-50/50" : ""
+            className={`company-gear-btn flex items-center justify-center w-9 h-9 sm:w-10 sm:h-10 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 hover:text-slate-900 shadow-sm transition-all cursor-pointer ${
+              dropdownOpen
+                ? "border-emerald-600 ring-2 ring-emerald-500/20 text-emerald-700 bg-emerald-50/50"
+                : ""
             }`}
-            onClick={() => setDropdownOpen(!dropdownOpen)}
-            title={`ตั้งค่าและเลือกระบบบริษัท (${activeCompany} - ${companyInfo.name})`}
-            aria-label="ตั้งค่าและเลือกระบบบริษัท"
+            onClick={() => setDropdownOpen((prev) => !prev)}
+            title="การตั้งค่า คู่มือ และสลับบริษัท"
+            aria-label="การตั้งค่า คู่มือ และสลับบริษัท"
             aria-expanded={dropdownOpen}
           >
             <Settings
               size={19}
               className={`transition-transform duration-300 ${
-                dropdownOpen ? "rotate-90 text-emerald-700" : "text-slate-600 hover:text-slate-900"
+                dropdownOpen
+                  ? "rotate-90 text-emerald-700"
+                  : "text-slate-600 hover:text-slate-900"
               }`}
             />
           </button>
 
           {dropdownOpen && (
             <div
-              className="company-switcher-dropdown fixed sm:absolute top-[70px] sm:top-[calc(100%+8px)] left-4 right-4 sm:left-auto sm:right-0 w-[calc(100vw-2rem)] sm:w-96 max-w-[calc(100vw-2rem)] sm:max-w-none mx-auto sm:mx-0 z-[100] bg-white shadow-2xl border border-gray-100 rounded-2xl overflow-hidden"
+              className="fixed left-1/2 -translate-x-1/2 top-[60px] w-[92vw] max-w-[340px] mt-3 sm:absolute sm:left-auto sm:right-0 sm:translate-x-0 sm:top-full sm:w-80 sm:max-w-none sm:mt-2 z-50 bg-white shadow-2xl border border-slate-100 rounded-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150"
               role="menu"
             >
-              <div className="company-dropdown-header flex items-center justify-between px-3.5 py-2.5 bg-slate-50 border-b border-slate-100">
-                <span className="company-dropdown-title flex items-center gap-1.5 text-xs font-bold text-slate-500 truncate">
-                  <Building2 size={13} className="flex-shrink-0" />
-                  <span className="truncate">เลือกระบบบริษัท (Multi-Company)</span>
+              {/* ส่วนหัว Dropdown */}
+              <div className="flex items-center justify-between px-4 py-2.5 bg-slate-50 border-b border-slate-100">
+                <span className="text-xs font-bold text-slate-600 flex items-center gap-1.5">
+                  <Settings size={13} className="text-emerald-700" />
+                  ตั้งค่าระบบและช่วยเหลือ
                 </span>
-                {!isAdmin && (
-                  <span className="company-dropdown-hint flex items-center gap-1 text-[10px] font-semibold text-slate-400 truncate ml-2" title="เฉพาะผู้ดูแลระบบที่สลับได้ทุกบริษัท">
-                    <Lock size={11} className="flex-shrink-0" />
-                    <span className="truncate">สังกัด {user.company || activeCompany}</span>
-                  </span>
-                )}
+                <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200/70 px-2 py-0.5 rounded-full">
+                  {activeCompany}
+                </span>
               </div>
-              <div className="company-dropdown-list p-1.5 space-y-1">
-                {companyOptions.map((comp) => {
-                  const isSelected = activeCompany === comp.id;
-                  const isAllowed = isAdmin || allowedCompanies.includes(comp.id);
 
-                  return (
-                    <button
-                      key={comp.id}
-                      type="button"
-                      role="menuitem"
-                      disabled={!isAllowed}
-                      className={`company-dropdown-item w-full flex items-center gap-3 p-2.5 rounded-xl transition text-left ${
-                        isSelected ? "selected bg-emerald-50/60" : "hover:bg-slate-50"
-                      } ${!isAllowed ? "disabled opacity-50 cursor-not-allowed" : "cursor-pointer"}`}
-                      onClick={() => {
-                        if (isAllowed) {
-                          setActiveCompany(comp.id);
-                          setDropdownOpen(false);
-                        }
-                      }}
-                      title={!isAllowed ? "เฉพาะผู้ดูแลระบบหรือพนักงานสังกัดนี้" : comp.name}
-                    >
-                      <div className="w-10 h-10 rounded-lg bg-white border border-slate-200/90 p-1 flex items-center justify-center flex-shrink-0 shadow-xs">
-                        {comp.logoUrl ? (
-                          comp.logoUrl.startsWith("data:") ? (
-                            <img
-                              src={comp.logoUrl}
-                              alt={comp.name}
-                              className="w-full h-full object-contain"
-                            />
-                          ) : (
-                            <Image
-                              src={comp.logoUrl}
-                              alt={comp.name}
-                              width={34}
-                              height={34}
-                              className="w-full h-full object-contain"
-                            />
-                          )
-                        ) : (
-                          <span className="font-extrabold text-xs text-slate-700">
-                            {comp.id.slice(0, 3)}
-                          </span>
-                        )}
+              <div className="p-2 space-y-1 max-h-[75vh] overflow-y-auto">
+                {/* ---------------------------------------------------
+                    ตัวเลือกที่ 1: จัดการ/สลับบริษัท (Accordion ย่อย)
+                   --------------------------------------------------- */}
+                <div className="rounded-xl border border-transparent bg-white overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setCompanySubOpen((prev) => !prev)}
+                    aria-expanded={companySubOpen}
+                    className={`w-full flex items-center justify-between gap-3 p-2.5 rounded-xl text-left transition-colors cursor-pointer ${
+                      companySubOpen
+                        ? "bg-emerald-50/70 text-emerald-950"
+                        : "hover:bg-slate-50 text-slate-800"
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div
+                        className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 transition-colors ${
+                          companySubOpen
+                            ? "bg-emerald-700 text-white shadow-2xs"
+                            : "bg-emerald-50 text-emerald-700"
+                        }`}
+                      >
+                        <Building2 size={18} />
                       </div>
-                      <div className="company-item-info min-w-0 flex-1">
-                        <span className="company-item-name font-bold text-slate-900 text-sm truncate block">
-                          {comp.shortName || comp.name}
+                      <div className="min-w-0">
+                        <span className="text-xs sm:text-sm font-bold text-slate-900 block truncate">
+                          1. บริษัท (Company)
                         </span>
-                        <small className="company-item-desc text-slate-500 text-xs line-clamp-2 block mt-0.5">
-                          {comp.description}
-                        </small>
+                        <span className="text-[11px] text-slate-500 block truncate">
+                          ปัจจุบัน: {companyInfo.shortName || companyInfo.name}
+                          {isLoadingCompanies ? " · กำลังโหลด..." : ""}
+                        </span>
                       </div>
-                      {isSelected ? (
-                        <Check size={16} className="company-item-check text-emerald-600 flex-shrink-0 ml-1" />
-                      ) : !isAllowed ? (
-                        <Lock size={13} className="company-item-lock text-slate-400 flex-shrink-0 ml-1" />
-                      ) : null}
-                    </button>
-                  );
-                })}
+                    </div>
+
+                    <ChevronDown
+                      size={16}
+                      className={`text-slate-400 shrink-0 transition-transform duration-200 ${
+                        companySubOpen ? "rotate-180 text-emerald-700" : ""
+                      }`}
+                    />
+                  </button>
+
+                  {/* Accordion ย่อยแสดงรายชื่อบริษัทจาก /api/companies */}
+                  {companySubOpen && (
+                    <div className="mt-1 p-1.5 bg-slate-50/80 rounded-xl border border-slate-100 space-y-1">
+                      {!isAdmin && (
+                        <div className="px-2.5 py-1 text-[10px] font-semibold text-slate-400 flex items-center gap-1">
+                          <Lock size={10} />
+                          <span>
+                            สังกัดของคุณ: {user.company || activeCompany}
+                          </span>
+                        </div>
+                      )}
+                      {companyOptions.map((comp) => {
+                        const normCompId = normalizeCompanyCode(comp.id);
+                        const isSelected =
+                          normalizeCompanyCode(activeCompany) === normCompId;
+                        const isAllowed =
+                          isAdmin ||
+                          allowedCompanies.some(
+                            (ac) => normalizeCompanyCode(ac) === normCompId,
+                          );
+
+                        return (
+                          <button
+                            key={comp.id}
+                            type="button"
+                            role="menuitem"
+                            disabled={!isAllowed}
+                            className={`w-full flex items-center gap-2.5 p-2 rounded-lg transition text-left ${
+                              isSelected
+                                ? "bg-emerald-600 text-white shadow-2xs"
+                                : "bg-white hover:bg-emerald-50/60 text-slate-800 border border-slate-100"
+                            } ${
+                              !isAllowed
+                                ? "opacity-50 cursor-not-allowed"
+                                : "cursor-pointer"
+                            }`}
+                            onClick={() => {
+                              if (isAllowed) {
+                                setActiveCompany(comp.id);
+                                setDropdownOpen(false);
+                              }
+                            }}
+                            title={
+                              !isAllowed
+                                ? "เฉพาะผู้ดูแลระบบหรือพนักงานสังกัดนี้"
+                                : comp.name
+                            }
+                          >
+                            <div className="w-8 h-8 rounded-md bg-white border border-slate-200/80 p-1 flex items-center justify-center shrink-0">
+                              {comp.logoUrl ? (
+                                comp.logoUrl.startsWith("data:") ? (
+                                  <img
+                                    src={comp.logoUrl}
+                                    alt={comp.name}
+                                    className="w-full h-full object-contain"
+                                  />
+                                ) : (
+                                  <Image
+                                    src={comp.logoUrl}
+                                    alt={comp.name}
+                                    width={26}
+                                    height={26}
+                                    className="w-full h-full object-contain"
+                                  />
+                                )
+                              ) : (
+                                <span className="font-extrabold text-[10px] text-slate-700">
+                                  {comp.id.slice(0, 3)}
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="min-w-0 flex-1">
+                              <span
+                                className={`font-bold text-xs truncate block ${
+                                  isSelected ? "text-white" : "text-slate-900"
+                                }`}
+                              >
+                                {comp.shortName || comp.name}
+                              </span>
+                              <small
+                                className={`text-[10px] line-clamp-1 block ${
+                                  isSelected
+                                    ? "text-emerald-100"
+                                    : "text-slate-500"
+                                }`}
+                              >
+                                {comp.description}
+                              </small>
+                            </div>
+
+                            {isSelected ? (
+                              <Check
+                                size={15}
+                                className="text-white shrink-0 ml-1"
+                              />
+                            ) : !isAllowed ? (
+                              <Lock
+                                size={12}
+                                className="text-slate-400 shrink-0 ml-1"
+                              />
+                            ) : null}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* ---------------------------------------------------
+                    ตัวเลือกที่ 2: คู่มือการใช้งาน (User Manual)
+                   --------------------------------------------------- */}
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setDropdownOpen(false);
+                    setShowManualModal(true);
+                  }}
+                  className="w-full flex items-center justify-between gap-3 p-2.5 rounded-xl hover:bg-slate-50 text-left transition-colors cursor-pointer group"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-700 group-hover:bg-emerald-700 group-hover:text-white flex items-center justify-center shrink-0 transition-colors">
+                      <BookOpen size={18} />
+                    </div>
+                    <div className="min-w-0">
+                      <span className="text-xs sm:text-sm font-bold text-slate-900 block truncate">
+                        2. คู่มือการใช้งาน (Manual)
+                      </span>
+                      <span className="text-[11px] text-slate-500 block truncate">
+                        วิธีเข้าเรียน การสอบ และเทคนิคใช้งานระบบ
+                      </span>
+                    </div>
+                  </div>
+                  <ChevronRight
+                    size={16}
+                    className="text-slate-400 group-hover:text-emerald-700 shrink-0 transition-transform group-hover:translate-x-0.5"
+                  />
+                </button>
+
+                {/* ---------------------------------------------------
+                    ตัวเลือกที่ 3: ขั้นตอนการทำงานตามสิทธิ์ (Role Flow)
+                   --------------------------------------------------- */}
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setDropdownOpen(false);
+                    setShowRoleFlowModal(true);
+                  }}
+                  className="w-full flex items-center justify-between gap-3 p-2.5 rounded-xl hover:bg-slate-50 text-left transition-colors cursor-pointer group"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-700 group-hover:bg-emerald-700 group-hover:text-white flex items-center justify-center shrink-0 transition-colors">
+                      <GitBranch size={18} />
+                    </div>
+                    <div className="min-w-0">
+                      <span className="text-xs sm:text-sm font-bold text-slate-900 block truncate">
+                        3. ขั้นตอนตามสิทธิ์ (Role Flow)
+                      </span>
+                      <span className="text-[11px] text-slate-500 block truncate">
+                        ดู Flow ของ {getRoleLabel(user.role)} และบทบาทอื่น
+                      </span>
+                    </div>
+                  </div>
+                  <ChevronRight
+                    size={16}
+                    className="text-slate-400 group-hover:text-emerald-700 shrink-0 transition-transform group-hover:translate-x-0.5"
+                  />
+                </button>
+
+                {/* ---------------------------------------------------
+                    ตัวเลือกที่ 4: สิทธิ์การใช้งาน (Permissions Flow)
+                   --------------------------------------------------- */}
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setDropdownOpen(false);
+                    setShowPermissionsModal(true);
+                  }}
+                  className="w-full flex items-center justify-between gap-3 p-2.5 rounded-xl hover:bg-slate-50 text-left transition-colors cursor-pointer group"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-700 group-hover:bg-emerald-700 group-hover:text-white flex items-center justify-center shrink-0 transition-colors">
+                      <ShieldCheck size={18} />
+                    </div>
+                    <div className="min-w-0">
+                      <span className="text-xs sm:text-sm font-bold text-slate-900 block truncate">
+                        4. สิทธิ์การใช้งาน (Permissions)
+                      </span>
+                      <span className="text-[11px] text-slate-500 block truncate">
+                        {isAdmin
+                          ? "ดูแผนผังสิทธิ์ของทุกบทบาทในระบบ"
+                          : "ตรวจสอบสิทธิ์การใช้งานปัจจุบันของคุณ"}
+                      </span>
+                    </div>
+                  </div>
+                  <ChevronRight
+                    size={16}
+                    className="text-slate-400 group-hover:text-emerald-700 shrink-0 transition-transform group-hover:translate-x-0.5"
+                  />
+                </button>
               </div>
             </div>
           )}
@@ -277,11 +538,32 @@ export default function Navbar({
             }
           }}
           title="ดูโปรไฟล์และตั้งค่าบัญชี"
-          className={"avatar small flex-shrink-0 role-" + roleKey + " hover:opacity-90 hover:scale-105 transition-transform flex items-center justify-center text-decoration-none cursor-pointer border-0 p-0"}
+          className={
+            "avatar small flex-shrink-0 role-" +
+            roleKey +
+            " hover:opacity-90 hover:scale-105 transition-transform flex items-center justify-center text-decoration-none cursor-pointer border-0 p-0"
+          }
         >
           {user.name.charAt(0).toUpperCase()}
         </button>
       </div>
+
+      {/* Modals สำหรับคู่มือการใช้งาน, ขั้นตอนการทำงาน และ แผนผังสิทธิ์การใช้งาน */}
+      <ManualModal
+        isOpen={showManualModal}
+        onClose={() => setShowManualModal(false)}
+      />
+      <RoleFlowModal
+        isOpen={showRoleFlowModal}
+        onClose={() => setShowRoleFlowModal(false)}
+        userRole={user.role}
+      />
+      <PermissionsFlowModal
+        isOpen={showPermissionsModal}
+        onClose={() => setShowPermissionsModal(false)}
+        userRole={user.role}
+        userCompany={user.company || activeCompany}
+      />
     </header>
   );
 }

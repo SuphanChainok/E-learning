@@ -160,12 +160,17 @@ export default function VideoPlayer({
       setSaveState("saving");
       lastSentAt.current = Date.now();
       try {
+        const token =
+          typeof window !== "undefined"
+            ? window.localStorage.getItem("aag_auth_token") || ""
+            : "";
         const response = await fetch("/api/progress", {
           method: "POST",
           credentials: "same-origin",
           headers: {
             "Content-Type": "application/json",
             "bypass-tunnel-reminder": "true",
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
           },
           keepalive: true,
           body: JSON.stringify({
@@ -500,7 +505,41 @@ export default function VideoPlayer({
           onEnded={() => {
             setPlaying(false);
             revealControls(false);
-            flush();
+            // ออกจากโหมดเต็มจออัตโนมัติเมื่อรับชมวิดีโอจบ เพื่อให้เห็นสถานะเรียนจบและหน้าต่างแบบทดสอบหลังเรียนทันที
+            if (typeof document !== "undefined") {
+              const doc = document as unknown as {
+                fullscreenElement?: Element;
+                webkitFullscreenElement?: Element;
+                exitFullscreen?: () => Promise<void>;
+                webkitExitFullscreen?: () => void;
+              };
+              if (
+                doc.fullscreenElement &&
+                typeof doc.exitFullscreen === "function"
+              ) {
+                void doc.exitFullscreen().catch(() => {});
+              } else if (
+                doc.webkitFullscreenElement &&
+                typeof doc.webkitExitFullscreen === "function"
+              ) {
+                doc.webkitExitFullscreen();
+              }
+            }
+            const video = player.current;
+            const actualEnd = video?.currentTime ?? latest.current.currentTime;
+            // กรณีความยาวจริงของไฟล์น้อยกว่า durationSeconds ที่ปัดเศษขึ้นไม่เกิน 2 วินาที ให้บันทึกครบ durationSeconds เพื่อขึ้นเครื่องหมายเรียนจบ 100% อัตโนมัติ
+            const endTime =
+              video &&
+              Number.isFinite(video.duration) &&
+              video.duration > 0 &&
+              actualEnd >= video.duration - 0.5 &&
+              durationSeconds >= actualEnd &&
+              durationSeconds - actualEnd <= 2
+                ? durationSeconds
+                : actualEnd;
+            latest.current = { currentTime: endTime };
+            setCurrentTime(endTime);
+            void sendProgress(latest.current, true);
           }}
           onError={() => setMediaError(true)}
           onLoadedMetadata={() => {

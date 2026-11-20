@@ -303,7 +303,7 @@ export default function MyCoursesView({
           </div>
         </div>
 
-        <div className="course-grid">
+        <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 sm:gap-4">
           {displayMyCourses.map((c, index) => (
             <CourseCard
               key={c.id}
