@@ -1,11 +1,12 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { readSessionPayload } from "../../../lib/security.ts";
-import { database, memory, demo } from "../../../lib/store.ts";
+import { database, memory, demo, userBy } from "../../../lib/store.ts";
 import {
   isAdminRole,
   normalizeCompanyCode,
   resolveCourseCompany,
 } from "../../../lib/types.ts";
+import { hasPermission } from "../../../lib/permissions.ts";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -67,10 +68,17 @@ const DEFAULT_COMPANIES: CompanyData[] = [
   },
 ];
 
-// In-memory fallback cache
-const globals = globalThis as unknown as { aagCompanies?: CompanyData[] };
+// In-memory fallback cache + short TTL cache สำหรับ custom companies จาก MongoDB
+const globals = globalThis as unknown as {
+  aagCompanies?: CompanyData[];
+  aagCompaniesDbCache?: { data: CompanyData[]; expiresAt: number } | null;
+};
 if (!globals.aagCompanies) {
   globals.aagCompanies = [...DEFAULT_COMPANIES];
+}
+const COMPANIES_CACHE_TTL_MS = 30_000;
+function invalidateCompaniesCache() {
+  globals.aagCompaniesDbCache = null;
 }
 
 // Helper: ดึงจำนวน Users และ Courses ของแต่ละบริษัท
@@ -109,35 +117,51 @@ async function getCompanyCounts() {
   return { userCompanies, courseCompanies };
 }
 
-// GET: ดึงรายการบริษัททั้งหมด
-export async function GET() {
+// GET: ดึงรายการบริษัททั้งหมด (รองรับ ?lite=1 เพื่อข้ามการสแกน users/courses สำหรับ Header/Context)
+export async function GET(req: NextRequest) {
   try {
+    const isLite =
+      req.nextUrl.searchParams.get("lite") === "1" ||
+      req.nextUrl.searchParams.get("counts") === "0";
+
     let customCompanies: CompanyData[] = [];
     if (!demo) {
-      try {
-        const db = await database();
-        const docs = await db.collection("companies").find({}).toArray();
-        customCompanies = docs.map((doc: any) => {
-          const normId = normalizeCompanyCode(doc.id);
-          return {
-            id: normId || doc.id,
-            name: doc.name,
-            shortName: doc.shortName || doc.name,
-            badge: normalizeCompanyCode(doc.badge || normId) || doc.id,
-            desc: doc.desc || "",
-            logo: doc.logo || doc.logoUrl || "",
-            logoUrl: doc.logoUrl || doc.logo || "",
-            banner: doc.banner || doc.bannerUrl || "",
-            bannerUrl: doc.bannerUrl || doc.banner || "",
-            borderActive: doc.borderActive || "border-emerald-600 ring-2 ring-emerald-600/30",
-            bgActive: doc.bgActive || "bg-emerald-50/40",
-            themeColor: doc.themeColor || "emerald",
-            primaryColor: doc.primaryColor || "#005B36",
-            createdAt: doc.createdAt || new Date().toISOString(),
+      const now = Date.now();
+      if (
+        globals.aagCompaniesDbCache &&
+        globals.aagCompaniesDbCache.expiresAt > now
+      ) {
+        customCompanies = globals.aagCompaniesDbCache.data;
+      } else {
+        try {
+          const db = await database();
+          const docs = await db.collection("companies").find({}).toArray();
+          customCompanies = docs.map((doc: any) => {
+            const normId = normalizeCompanyCode(doc.id);
+            return {
+              id: normId || doc.id,
+              name: doc.name,
+              shortName: doc.shortName || doc.name,
+              badge: normalizeCompanyCode(doc.badge || normId) || doc.id,
+              desc: doc.desc || "",
+              logo: doc.logo || doc.logoUrl || "",
+              logoUrl: doc.logoUrl || doc.logo || "",
+              banner: doc.banner || doc.bannerUrl || "",
+              bannerUrl: doc.bannerUrl || doc.banner || "",
+              borderActive: doc.borderActive || "border-emerald-600 ring-2 ring-emerald-600/30",
+              bgActive: doc.bgActive || "bg-emerald-50/40",
+              themeColor: doc.themeColor || "emerald",
+              primaryColor: doc.primaryColor || "#005B36",
+              createdAt: doc.createdAt || new Date().toISOString(),
+            };
+          });
+          globals.aagCompaniesDbCache = {
+            data: customCompanies,
+            expiresAt: Date.now() + COMPANIES_CACHE_TTL_MS,
           };
-        });
-      } catch {
-        // Fallback to globals
+        } catch {
+          // Fallback to globals
+        }
       }
     }
 
@@ -152,7 +176,16 @@ export async function GET() {
       }
     }
 
-    // เติม Users Count และ Courses Count
+    if (isLite) {
+      const liteList = all.map((c) => ({
+        ...c,
+        logoUrl: c.logo || (c as any).logoUrl || "",
+        bannerUrl: c.banner || (c as any).bannerUrl || "",
+      }));
+      return NextResponse.json({ ok: true, companies: liteList });
+    }
+
+    // เติม Users Count และ Courses Count เฉพาะหน้าจัดการบริษัท (/admin/companies)
     const { userCompanies, courseCompanies } = await getCompanyCounts();
     const enriched = all.map((c) => {
       const targetId = normalizeCompanyCode(c.id);
@@ -187,9 +220,15 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "เซสชันไม่ถูกต้อง" }, { status: 401 });
     }
 
-    // ตรวจสอบสิทธิ์ผู้ดูแลระบบ (Admin)
-    if (!isAdminRole(session.role)) {
-      return NextResponse.json({ error: "เฉพาะผู้ดูแลระบบ (Admin) เท่านั้นที่สามารถสร้างบริษัทได้" }, { status: 403 });
+    // ตรวจสอบสิทธิ์จัดการบริษัท
+    const currentUser = await userBy("id", session.id);
+    if (
+      !hasPermission(
+        currentUser ?? { role: session.role ?? "employee" },
+        "manage_companies",
+      )
+    ) {
+      return NextResponse.json({ error: "คุณยังไม่ได้รับสิทธิ์ในการสร้างบริษัท" }, { status: 403 });
     }
 
     const body = await req.json();
@@ -224,14 +263,16 @@ export async function POST(req: NextRequest) {
       purple: "bg-purple-50/40",
     };
 
-    const newCompany: CompanyData = {
+    const newCompany: CompanyData & { logoUrl: string; bannerUrl: string } = {
       id: rawId,
       name,
       shortName,
       badge: rawId,
       desc: desc || `บริษัทในเครือ ${shortName}`,
-      logo,
-      banner,
+      logo: logo || "",
+      logoUrl: logo || "",
+      banner: banner || "",
+      bannerUrl: banner || "",
       borderActive: borderActiveMap[themeColor] || borderActiveMap.emerald,
       bgActive: bgActiveMap[themeColor] || bgActiveMap.emerald,
       themeColor,
@@ -264,6 +305,7 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    invalidateCompaniesCache();
     return NextResponse.json({ ok: true, company: newCompany });
   } catch (err: unknown) {
     return NextResponse.json(
@@ -282,8 +324,17 @@ export async function PUT(req: NextRequest) {
     }
 
     const session = readSessionPayload(sessionCookie);
-    if (!session?.id || !isAdminRole(session.role)) {
-      return NextResponse.json({ error: "เฉพาะผู้ดูแลระบบ (Admin) เท่านั้นที่แก้ไขบริษัทได้" }, { status: 403 });
+    if (!session?.id) {
+      return NextResponse.json({ error: "เซสชันไม่ถูกต้อง" }, { status: 401 });
+    }
+    const currentUser = await userBy("id", session.id);
+    if (
+      !hasPermission(
+        currentUser ?? { role: session.role ?? "employee" },
+        "manage_companies",
+      )
+    ) {
+      return NextResponse.json({ error: "คุณยังไม่ได้รับสิทธิ์ในการแก้ไขบริษัท" }, { status: 403 });
     }
 
     const body = await req.json();
@@ -315,12 +366,17 @@ export async function PUT(req: NextRequest) {
       purple: "bg-purple-50/40",
     };
 
-    const updatedData: Partial<CompanyData> = {
+    const updatedData: Partial<CompanyData> & {
+      logoUrl: string;
+      bannerUrl: string;
+    } = {
       name,
       shortName,
       desc,
-      logo,
-      banner,
+      logo: logo || "",
+      logoUrl: logo || "",
+      banner: banner || "",
+      bannerUrl: banner || "",
       borderActive: borderActiveMap[themeColor] || borderActiveMap.emerald,
       bgActive: bgActiveMap[themeColor] || bgActiveMap.emerald,
       themeColor,
@@ -349,6 +405,7 @@ export async function PUT(req: NextRequest) {
       }
     }
 
+    invalidateCompaniesCache();
     return NextResponse.json({ ok: true });
   } catch (err: unknown) {
     return NextResponse.json(
@@ -367,8 +424,17 @@ export async function DELETE(req: NextRequest) {
     }
 
     const session = readSessionPayload(sessionCookie);
-    if (!session?.id || !isAdminRole(session.role)) {
-      return NextResponse.json({ error: "เฉพาะผู้ดูแลระบบ (Admin) เท่านั้นที่ลบบริษัทได้" }, { status: 403 });
+    if (!session?.id) {
+      return NextResponse.json({ error: "เซสชันไม่ถูกต้อง" }, { status: 401 });
+    }
+    const currentUser = await userBy("id", session.id);
+    if (
+      !hasPermission(
+        currentUser ?? { role: session.role ?? "employee" },
+        "manage_companies",
+      )
+    ) {
+      return NextResponse.json({ error: "คุณยังไม่ได้รับสิทธิ์ในการลบบริษัท" }, { status: 403 });
     }
 
     const { searchParams } = new URL(req.url);
@@ -398,6 +464,7 @@ export async function DELETE(req: NextRequest) {
       }
     }
 
+    invalidateCompaniesCache();
     return NextResponse.json({ ok: true, deletedId: id });
   } catch (err: unknown) {
     return NextResponse.json(

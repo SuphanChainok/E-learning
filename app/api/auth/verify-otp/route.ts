@@ -6,6 +6,7 @@ import {
 } from "../../../../lib/store.ts";
 import { signSession } from "../../../../lib/security.ts";
 import { normalizeRole } from "../../../../lib/types.ts";
+import { getEffectivePermissions } from "../../../../lib/permissions.ts";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -57,6 +58,7 @@ export async function POST(req: NextRequest) {
       company: account.company,
       allowedCompanies: account.allowedCompanies,
       assignedCourses: account.assignedCourses,
+      permissions: getEffectivePermissions(account),
     };
 
     const token = signSession(account.id, normalizedRole);

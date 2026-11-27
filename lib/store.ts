@@ -27,6 +27,11 @@ import { hashPassword, verifyPassword } from "./security.ts";
 import { updateVideoProgress } from "./video-progress.ts";
 import { updatePdfProgress } from "./pdf-progress.ts";
 import { normalizeProgress } from "./course-progress.ts";
+import {
+  getDefaultPermissionsForRole,
+  sanitizePermissions,
+  type PermissionKey,
+} from "./permissions.ts";
 import { connectToDatabase, dbLastError } from "./mongodb.ts";
 export { dbLastError };
 export let demo =
@@ -35,6 +40,29 @@ export let demo =
 export let fallbackMode = false;
 const globals = globalThis;
 let courseInitialization: Promise<void> | undefined;
+let coreIndexesStarted = false;
+const COURSES_CACHE_TTL_MS = 15_000;
+let coursesCache: { data: Course[]; expiresAt: number } | null = null;
+let inFlightCoursesFetch: Promise<Course[]> | null = null;
+
+export function invalidateCoursesCache() {
+  coursesCache = null;
+  inFlightCoursesFetch = null;
+}
+
+function ensureCoreIndexesInBackground(db: Awaited<ReturnType<typeof connectToDatabase>>) {
+  if (coreIndexesStarted) return;
+  coreIndexesStarted = true;
+  void Promise.allSettled([
+    db.collection("users").createIndex({ id: 1 }),
+    db.collection("users").createIndex({ azureId: 1 }),
+    db.collection("users").createIndex({ email: 1 }),
+    db.collection("progress").createIndex({ userId: 1, courseId: 1 }),
+    db.collection("video_progress").createIndex({ userId: 1 }),
+    db.collection("pdf_progress").createIndex({ userId: 1 }),
+    db.collection("courses").createIndex({ company: 1 }),
+  ]);
+}
 function isDatabaseUnavailable(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
   return [
@@ -59,7 +87,9 @@ export function activateDemoFallback(error: unknown): boolean {
 }
 export async function database() {
   try {
-    return await connectToDatabase();
+    const db = await connectToDatabase();
+    ensureCoreIndexesInBackground(db);
+    return db;
   } catch (e) {
     activateDemoFallback(e);
     throw e;
@@ -104,6 +134,7 @@ export function memory(): DemoStore {
       pdfProgress: [],
       attempts: [],
       otps: [],
+      notifications: [],
     };
   }
   return globals.aagDemo;
@@ -227,66 +258,86 @@ export async function allCourses(filter?: { company?: string }): Promise<Course[
     const normalized = sorted.map((c) => normalizeCompanyCourseCover(c, counters));
     return targetComp
       ? normalized.filter(
-          (c) =>
-            normalizeCompanyCode(
-              c.company || c.companyCode || c.companyId || resolveCourseCompany(c),
-            ) === targetComp,
-        )
+        (c) =>
+          normalizeCompanyCode(
+            c.company || c.companyCode || c.companyId || resolveCourseCompany(c),
+          ) === targetComp,
+      )
       : normalized;
   };
 
   if (demo) return mapAndFilter(memory().courses);
 
   try {
-    const collection = (await database()).collection<Course>("courses");
-    courseInitialization ??= (async () => {
-      await collection.createIndex({ id: 1 }, { unique: true });
-      const totalCount = await collection.countDocuments();
-      if (totalCount === 0) {
-        for (const course of courses) {
-          try {
-            await collection.updateOne(
-              { id: course.id },
-              { $set: { ...course, company: resolveCourseCompany(course) } },
-              { upsert: true },
-            );
-          } catch (error) {
-            if (
-              !(error instanceof Error) ||
-              !("code" in error) ||
-              error.code !== 11000
-            )
-              throw error;
-          }
-        }
-      } else {
-        // ตรวจสอบว่ามีหลักสูตรของบริษัท AAG+ ในฐานข้อมูลหรือไม่ หากไม่มีให้เพิ่มหลักสูตรตั้งต้นของ AAG+
-        const existingDocs = await collection
-          .find({}, { projection: { id: 1, company: 1, companyId: 1 } })
-          .toArray();
-        const hasAagCourses = existingDocs.some(
-          (doc) => resolveCourseCompany(doc) === "AAG+",
-        );
-        if (!hasAagCourses) {
-          const aagDefaults = courses.filter(
-            (c) => resolveCourseCompany(c) === "AAG+",
-          );
-          for (const course of aagDefaults) {
-            await collection.updateOne(
-              { id: course.id },
-              { $setOnInsert: { ...course, company: "AAG+" } },
-              { upsert: true },
-            );
-          }
-        }
-      }
-    })().catch((error: unknown) => {
-      courseInitialization = undefined;
-      throw error;
-    });
-    await courseInitialization;
+    const now = Date.now();
+    if (coursesCache && coursesCache.expiresAt > now) {
+      return mapAndFilter(coursesCache.data);
+    }
 
-    const docs = await collection.find({}, { projection: { _id: 0 } }).toArray();
+    if (!inFlightCoursesFetch) {
+      inFlightCoursesFetch = (async () => {
+        const collection = (await database()).collection<Course>("courses");
+        courseInitialization ??= (async () => {
+          await collection.createIndex({ id: 1 }, { unique: true });
+          const totalCount = await collection.countDocuments();
+          if (totalCount === 0) {
+            for (const course of courses) {
+              try {
+                await collection.updateOne(
+                  { id: course.id },
+                  { $set: { ...course, company: resolveCourseCompany(course) } },
+                  { upsert: true },
+                );
+              } catch (error) {
+                if (
+                  !(error instanceof Error) ||
+                  !("code" in error) ||
+                  error.code !== 11000
+                )
+                  throw error;
+              }
+            }
+          } else {
+            // ตรวจสอบว่ามีหลักสูตรของบริษัท AAG+ ในฐานข้อมูลหรือไม่ หากไม่มีให้เพิ่มหลักสูตรตั้งต้นของ AAG+
+            const existingDocs = await collection
+              .find({}, { projection: { id: 1, company: 1, companyId: 1 } })
+              .toArray();
+            const hasAagCourses = existingDocs.some(
+              (doc) => resolveCourseCompany(doc) === "AAG+",
+            );
+            if (!hasAagCourses) {
+              const aagDefaults = courses.filter(
+                (c) => resolveCourseCompany(c) === "AAG+",
+              );
+              for (const course of aagDefaults) {
+                await collection.updateOne(
+                  { id: course.id },
+                  { $setOnInsert: { ...course, company: "AAG+" } },
+                  { upsert: true },
+                );
+              }
+            }
+          }
+        })().catch((error: unknown) => {
+          courseInitialization = undefined;
+          throw error;
+        });
+        await courseInitialization;
+
+        const docs = await collection
+          .find({}, { projection: { _id: 0 } })
+          .toArray();
+        coursesCache = {
+          data: docs,
+          expiresAt: Date.now() + COURSES_CACHE_TTL_MS,
+        };
+        return docs;
+      })().finally(() => {
+        inFlightCoursesFetch = null;
+      });
+    }
+
+    const docs = await inFlightCoursesFetch;
     return mapAndFilter(docs);
   } catch (error) {
     if (activateDemoFallback(error)) return mapAndFilter(memory().courses);
@@ -299,12 +350,29 @@ export async function courseById(id: string) {
 function normalizeUserDoc(u: User | null | undefined): User | null | undefined {
   if (!u) return u;
   const hasPassword = Boolean(u.password && String(u.password).trim());
+  const rawRole = u.role;
+  const normalizedPermissions = Array.isArray(u.permissions)
+    ? sanitizePermissions(u.permissions)
+    : getDefaultPermissionsForRole(rawRole);
+  const normalizedAllowedCompanies = Array.isArray(u.allowedCompanies)
+    ? Array.from(
+        new Set(
+          u.allowedCompanies
+            .map((c) => normalizeCompanyCode(c))
+            .filter(Boolean),
+        ),
+      )
+    : undefined;
   return {
     ...u,
     id: u.id || u.azureId || u.email || u.userPrincipalName || "",
     name: u.name || u.displayName || u.userPrincipalName || u.email || "ผู้ใช้งาน",
     email: u.email || u.userPrincipalName || "",
     role: normalizeRole(u.role),
+    permissions: normalizedPermissions,
+    ...(normalizedAllowedCompanies !== undefined
+      ? { allowedCompanies: normalizedAllowedCompanies }
+      : {}),
     isPasswordSet:
       typeof u.isPasswordSet === "boolean" ? u.isPasswordSet : hasPassword,
   };
@@ -322,34 +390,39 @@ export async function userBy(
       memory().users.find((u) =>
         field === "id"
           ? u.id === value ||
-            u.azureId === value ||
-            u.email.toLowerCase() === normalized
+          u.azureId === value ||
+          u.email.toLowerCase() === normalized
           : u.email.toLowerCase() === normalized ||
-            (u.userPrincipalName || "").toLowerCase() === normalized,
+          (u.userPrincipalName || "").toLowerCase() === normalized,
       ),
     );
   }
   try {
-    const emailRegex = new RegExp(`^${escapeRegex(normalized)}$`, "i");
-    const query =
-      field === "id"
-        ? {
-            $or: [
-              { id: value },
-              { azureId: value },
-              { email: normalized },
-              { email: emailRegex },
-            ],
-          }
-        : {
-            $or: [
-              { email: normalized },
-              { email: emailRegex },
-              { userPrincipalName: emailRegex },
-            ],
-          };
     const col = (await database()).collection<User>("users");
-    let doc = await col.findOne(query, { projection: { _id: 0 } });
+    // ค้นหาแบบ Exact Index Lookup ก่อน เพื่อหลีกเลี่ยง Full Collection Scan จาก $or + RegExp
+    let doc = await col.findOne(
+      field === "id" ? { id: value } : { email: normalized },
+      { projection: { _id: 0 } },
+    );
+    if (!doc) {
+      const emailRegex = new RegExp(`^${escapeRegex(normalized)}$`, "i");
+      const fallbackQuery =
+        field === "id"
+          ? {
+              $or: [
+                { azureId: value },
+                { email: normalized },
+                { email: emailRegex },
+              ],
+            }
+          : {
+              $or: [
+                { email: emailRegex },
+                { userPrincipalName: emailRegex },
+              ],
+            };
+      doc = await col.findOne(fallbackQuery, { projection: { _id: 0 } });
+    }
     const envAdminEmail = (process.env.ADMIN_EMAIL || "").trim().toLowerCase();
     const envAdminPass = process.env.ADMIN_PASSWORD;
 
@@ -466,7 +539,7 @@ export async function userBy(
       doc.id = assignedId;
       await col
         .updateOne({ email: doc.email }, { $set: { id: assignedId } })
-        .catch(() => {});
+        .catch(() => { });
     }
 
     return normalizeUserDoc(doc);
@@ -997,6 +1070,235 @@ export async function updateUserCourses(
     }
   }
 }
+export function sanitizeCompanyCodes(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const unique = new Set<string>();
+  for (const item of raw) {
+    const code = normalizeCompanyCode(String(item || ""));
+    if (code && code !== "ALL") {
+      unique.add(code);
+    }
+  }
+  return Array.from(unique);
+}
+
+export function sanitizeAssignedCourses(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return ["all"];
+  const cleaned = Array.from(
+    new Set(raw.map((id) => String(id || "").trim()).filter(Boolean)),
+  );
+  if (cleaned.includes("all")) return ["all"];
+  return cleaned;
+}
+
+export async function updateUserAccess(
+  userId: string,
+  patch: {
+    permissions?: PermissionKey[];
+    allowedCompanies?: string[];
+    assignedCourses?: string[];
+  },
+): Promise<{
+  ok: boolean;
+  permissions?: PermissionKey[];
+  allowedCompanies?: string[];
+  assignedCourses?: string[];
+}> {
+  const hasPerms = Array.isArray(patch.permissions);
+  const hasCompanies = Array.isArray(patch.allowedCompanies);
+  const hasCourses = Array.isArray(patch.assignedCourses);
+  const cleanPermissions = hasPerms
+    ? sanitizePermissions(patch.permissions)
+    : undefined;
+  const cleanCompanies = hasCompanies
+    ? sanitizeCompanyCodes(patch.allowedCompanies)
+    : undefined;
+  const cleanCourses = hasCourses
+    ? sanitizeAssignedCourses(patch.assignedCourses)
+    : undefined;
+
+  if (!hasPerms && !hasCompanies && !hasCourses) {
+    return { ok: false };
+  }
+
+  const applyMemory = () => {
+    const u = memory().users.find(
+      (x) => x.id === userId || x.azureId === userId || x.email === userId,
+    );
+    if (!u) return false;
+    if (cleanPermissions !== undefined) u.permissions = cleanPermissions;
+    if (cleanCompanies !== undefined) u.allowedCompanies = cleanCompanies;
+    if (cleanCourses !== undefined) u.assignedCourses = cleanCourses;
+    u.updatedAt = new Date().toISOString();
+    return true;
+  };
+
+  if (demo) {
+    return {
+      ok: applyMemory(),
+      ...(cleanPermissions !== undefined ? { permissions: cleanPermissions } : {}),
+      ...(cleanCompanies !== undefined ? { allowedCompanies: cleanCompanies } : {}),
+      ...(cleanCourses !== undefined ? { assignedCourses: cleanCourses } : {}),
+    };
+  }
+
+  const updateFields: Record<string, unknown> = { updatedAt: new Date() };
+  if (cleanPermissions !== undefined) updateFields.permissions = cleanPermissions;
+  if (cleanCompanies !== undefined) updateFields.allowedCompanies = cleanCompanies;
+  if (cleanCourses !== undefined) updateFields.assignedCourses = cleanCourses;
+
+  try {
+    const db = await database();
+    const res = await db.collection<User>("users").updateOne(
+      { $or: [{ id: userId }, { azureId: userId }, { email: userId }] },
+      { $set: updateFields },
+    );
+    return {
+      ok: res.matchedCount > 0,
+      ...(cleanPermissions !== undefined ? { permissions: cleanPermissions } : {}),
+      ...(cleanCompanies !== undefined ? { allowedCompanies: cleanCompanies } : {}),
+      ...(cleanCourses !== undefined ? { assignedCourses: cleanCourses } : {}),
+    };
+  } catch (error) {
+    if (activateDemoFallback(error)) {
+      return {
+        ok: applyMemory(),
+        ...(cleanPermissions !== undefined ? { permissions: cleanPermissions } : {}),
+        ...(cleanCompanies !== undefined ? { allowedCompanies: cleanCompanies } : {}),
+        ...(cleanCourses !== undefined ? { assignedCourses: cleanCourses } : {}),
+      };
+    }
+    throw error;
+  }
+}
+
+export async function updateUsersAccessBulk(
+  userIds: string[],
+  patch: {
+    permissions?: PermissionKey[];
+    allowedCompanies?: string[];
+    assignedCourses?: string[];
+  },
+): Promise<{
+  ok: boolean;
+  updatedCount: number;
+  permissions?: PermissionKey[];
+  allowedCompanies?: string[];
+  assignedCourses?: string[];
+}> {
+  const uniqueIds = Array.from(
+    new Set(userIds.map((id) => String(id || "").trim()).filter(Boolean)),
+  );
+  const hasPerms = Array.isArray(patch.permissions);
+  const hasCompanies = Array.isArray(patch.allowedCompanies);
+  const hasCourses = Array.isArray(patch.assignedCourses);
+  const cleanPermissions = hasPerms
+    ? sanitizePermissions(patch.permissions)
+    : undefined;
+  const cleanCompanies = hasCompanies
+    ? sanitizeCompanyCodes(patch.allowedCompanies)
+    : undefined;
+  const cleanCourses = hasCourses
+    ? sanitizeAssignedCourses(patch.assignedCourses)
+    : undefined;
+
+  if (uniqueIds.length === 0 || (!hasPerms && !hasCompanies && !hasCourses)) {
+    return { ok: false, updatedCount: 0 };
+  }
+
+  const applyMemory = () => {
+    const idSet = new Set(uniqueIds);
+    let count = 0;
+    const nowIso = new Date().toISOString();
+    for (const u of memory().users) {
+      if (
+        idSet.has(u.id) ||
+        (u.azureId && idSet.has(u.azureId)) ||
+        (u.email && idSet.has(u.email))
+      ) {
+        if (cleanPermissions !== undefined) u.permissions = [...cleanPermissions];
+        if (cleanCompanies !== undefined) u.allowedCompanies = [...cleanCompanies];
+        if (cleanCourses !== undefined) u.assignedCourses = [...cleanCourses];
+        u.updatedAt = nowIso;
+        count++;
+      }
+    }
+    return count;
+  };
+
+  if (demo) {
+    const updatedCount = applyMemory();
+    return {
+      ok: updatedCount > 0,
+      updatedCount,
+      ...(cleanPermissions !== undefined ? { permissions: cleanPermissions } : {}),
+      ...(cleanCompanies !== undefined ? { allowedCompanies: cleanCompanies } : {}),
+      ...(cleanCourses !== undefined ? { assignedCourses: cleanCourses } : {}),
+    };
+  }
+
+  const updateFields: Record<string, unknown> = { updatedAt: new Date() };
+  if (cleanPermissions !== undefined) updateFields.permissions = cleanPermissions;
+  if (cleanCompanies !== undefined) updateFields.allowedCompanies = cleanCompanies;
+  if (cleanCourses !== undefined) updateFields.assignedCourses = cleanCourses;
+
+  try {
+    const db = await database();
+    const res = await db.collection<User>("users").updateMany(
+      {
+        $or: [
+          { id: { $in: uniqueIds } },
+          { azureId: { $in: uniqueIds } },
+          { email: { $in: uniqueIds } },
+        ],
+      },
+      { $set: updateFields },
+    );
+    return {
+      ok: res.matchedCount > 0,
+      updatedCount: res.matchedCount,
+      ...(cleanPermissions !== undefined ? { permissions: cleanPermissions } : {}),
+      ...(cleanCompanies !== undefined ? { allowedCompanies: cleanCompanies } : {}),
+      ...(cleanCourses !== undefined ? { assignedCourses: cleanCourses } : {}),
+    };
+  } catch (error) {
+    if (activateDemoFallback(error)) {
+      const updatedCount = applyMemory();
+      return {
+        ok: updatedCount > 0,
+        updatedCount,
+        ...(cleanPermissions !== undefined ? { permissions: cleanPermissions } : {}),
+        ...(cleanCompanies !== undefined ? { allowedCompanies: cleanCompanies } : {}),
+        ...(cleanCourses !== undefined ? { assignedCourses: cleanCourses } : {}),
+      };
+    }
+    throw error;
+  }
+}
+
+export async function updateUserPermissions(
+  userId: string,
+  permissions: PermissionKey[],
+): Promise<{ ok: boolean; permissions: PermissionKey[] }> {
+  const res = await updateUserAccess(userId, { permissions });
+  return {
+    ok: res.ok,
+    permissions: res.permissions ?? sanitizePermissions(permissions),
+  };
+}
+
+export async function updateUsersPermissionsBulk(
+  userIds: string[],
+  permissions: PermissionKey[],
+): Promise<{ ok: boolean; updatedCount: number; permissions: PermissionKey[] }> {
+  const res = await updateUsersAccessBulk(userIds, { permissions });
+  return {
+    ok: res.ok,
+    updatedCount: res.updatedCount,
+    permissions: res.permissions ?? sanitizePermissions(permissions),
+  };
+}
+
 export async function deleteUser(userId: string) {
   if (demo) {
     const store = memory();
@@ -1062,14 +1364,16 @@ export async function getProgress(userId: string): Promise<Progress[]> {
       pdfs = (memory().pdfProgress ?? []).filter((p) => p.userId === userId);
     }
   }
+  if (progress.length === 0) return [];
   const courses = await allCourses();
+  const courseMap = new Map(courses.map((c) => [c.id, c]));
   return progress.map((item) => {
     const hydrated = {
       ...item,
       videoProgress: videos.filter((video) => video.courseId === item.courseId),
       pdfProgress: pdfs.filter((pdf) => pdf.courseId === item.courseId),
     };
-    const course = courses.find((c) => c.id === item.courseId);
+    const course = courseMap.get(item.courseId);
     return course ? normalizeProgress(course, hydrated) : hydrated;
   });
 }
@@ -1275,6 +1579,7 @@ export async function mutateCourse(
   data: CourseData | null,
   remove = false,
 ): Promise<void> {
+  invalidateCoursesCache();
   if (remove) {
     if (demo) {
       const list = memory().courses;

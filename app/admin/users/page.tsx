@@ -15,8 +15,6 @@ import {
   RefreshCw,
   Search,
   X,
-  SlidersHorizontal,
-  Sparkles,
   Trash2,
   ChevronLeft,
   ChevronRight,
@@ -41,8 +39,9 @@ import { CompanyProvider, useCompany } from "../../../lib/company-context";
 import Navbar from "../../../components/layout/Navbar";
 import Sidebar, { type NavItem } from "../../../components/layout/Sidebar";
 import FullScreenLoader from "../../../components/common/FullScreenLoader";
-import CourseAccessModal from "../../../components/modals/CourseAccessModal";
+import AccessDeniedState from "../../../components/common/AccessDeniedState";
 import ProfileModal from "../../../components/modals/ProfileModal";
+import { hasAnyAdminPermission, hasPermission } from "../../../lib/permissions";
 
 const AUTH_TOKEN_STORAGE_KEY = "aag_auth_token";
 
@@ -94,10 +93,6 @@ export default function AdminUsersPage() {
           router.replace("/");
           return;
         }
-        if (!canManageCourses(d.user.role)) {
-          router.replace("/");
-          return;
-        }
         setUser(d.user);
         setDemo(Boolean(d.demo));
         setFallback(Boolean(d.fallback));
@@ -139,20 +134,24 @@ function AdminUsersContent({
 }) {
   const router = useRouter();
   const { activeCompany, companyInfo } = useCompany();
-  const isAdmin = isAdminRole(user.role);
+  const canAccessUsers = hasPermission(user, "manage_users");
+  const isAdmin = isAdminRole(user.role) || canAccessUsers;
 
   const [users, setUsers] = useState<UserReport[]>([]);
   const [adminCourses, setAdminCourses] = useState<Course[]>([]);
   const [loadingUsers, setLoadingUsers] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [mobile, setMobile] = useState(false);
+  const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
 
-  // State สำหรับการค้นหาและกรองผู้ใช้งาน
+  // State สำหรับการค้นหาและกรองผู้ใช้งานตามบริษัท
   const [userSearchQuery, setUserSearchQuery] = useState("");
-  const [userRoleFilter, setUserRoleFilter] = useState<"all" | Role>("all");
+  const [userCompanyFilter, setUserCompanyFilter] = useState<string>("all");
+  const [companyOptions, setCompanyOptions] = useState<
+    { id: string; name: string; shortName?: string }[]
+  >([]);
 
   // State สำหรับการเพิ่มผู้ใช้งานใหม่
   const [showAddUser, setShowAddUser] = useState(false);
@@ -165,11 +164,6 @@ function AdminUsersContent({
   const [syncingUsers, setSyncingUsers] = useState(false);
   const [syncStatus, setSyncStatus] = useState("");
 
-  // State สำหรับกำหนดสิทธิ์การเข้าถึงคอร์สเรียนรายบุคคล
-  const [managingUserCourses, setManagingUserCourses] =
-    useState<UserReport | null>(null);
-  const [selectedCourseIds, setSelectedCourseIds] = useState<string[]>([]);
-
   // Pagination State
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [itemsPerPage, setItemsPerPage] = useState<number | "all">(10);
@@ -178,8 +172,30 @@ function AdminUsersContent({
     setError(e instanceof Error ? e.message : String(e));
   }, []);
 
-  // ดึงเฉพาะข้อมูลรายชื่อผู้ใช้งาน (และรายการคอร์สสำหรับตรวจนับ/กำหนดสิทธิ์)
+  // ดึงรายชื่อบริษัททั้งหมดสำหรับ Dropdown กรอง "ทุกบริษัท"
+  useEffect(() => {
+    fetch("/api/companies", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.ok && Array.isArray(data.companies)) {
+          setCompanyOptions(
+            data.companies.map((c: any) => ({
+              id: normalizeCompanyCode(c.id) || c.id,
+              name: c.name || c.id,
+              shortName: c.shortName || c.name || c.id,
+            })),
+          );
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  // ดึงเฉพาะข้อมูลรายชื่อผู้ใช้งาน (และรายการคอร์สสำหรับตรวจนับคอร์สที่ผ่าน)
   const loadUsersData = useCallback(async () => {
+    if (!canAccessUsers) {
+      setLoadingUsers(false);
+      return;
+    }
     setLoadingUsers(true);
     try {
       const adminCoursesPath = activeCompany
@@ -196,16 +212,16 @@ function AdminUsersContent({
     } finally {
       setLoadingUsers(false);
     }
-  }, [activeCompany, notify]);
+  }, [activeCompany, canAccessUsers, notify]);
 
   useEffect(() => {
     loadUsersData();
   }, [loadUsersData]);
 
-  // Reset pagination เมื่อเปลี่ยนคำค้นหาหรือตัวกรองสิทธิ์
+  // Reset pagination เมื่อเปลี่ยนคำค้นหาหรือตัวกรองบริษัท
   useEffect(() => {
     setCurrentPage(1);
-  }, [userSearchQuery, userRoleFilter]);
+  }, [userSearchQuery, userCompanyFilter]);
 
   const companyCourses = useMemo(() => {
     const target = normalizeCompanyCode(activeCompany);
@@ -214,20 +230,56 @@ function AdminUsersContent({
     );
   }, [adminCourses, activeCompany]);
 
+  // Helper คืนบริษัทหลัก + รายชื่อบริษัททั้งหมดที่พนักงานเข้าถึงได้
+  const getUserCompanySummary = useCallback((u: UserReport) => {
+    const primary = normalizeCompanyCode(u.companyId || u.company || "") || "AGE";
+    const allowed = Array.isArray(u.allowedCompanies)
+      ? Array.from(
+          new Set(
+            u.allowedCompanies
+              .map((c) => normalizeCompanyCode(c))
+              .filter(Boolean),
+          ),
+        )
+      : [];
+    const extras = allowed.filter((c) => c !== primary);
+    const allCodes = Array.from(new Set([primary, ...extras]));
+    return { primary, extras, allCodes };
+  }, []);
+
+  const mergedCompanyOptions = useMemo(() => {
+    const byId = new Map<string, { id: string; label: string }>();
+    for (const c of companyOptions) {
+      const id = normalizeCompanyCode(c.id);
+      if (id) byId.set(id, { id, label: c.shortName || c.name || id });
+    }
+    for (const u of users) {
+      const { allCodes } = getUserCompanySummary(u);
+      for (const code of allCodes) {
+        if (!byId.has(code)) {
+          byId.set(code, { id: code, label: code });
+        }
+      }
+    }
+    return Array.from(byId.values());
+  }, [companyOptions, users, getUserCompanySummary]);
+
   const userSearchTerm = userSearchQuery.trim().toLocaleLowerCase();
   const filteredUsers = useMemo(
     () =>
       users.filter((u) => {
-        const normRole = normalizeRole(u.role);
-        const roleOk = userRoleFilter === "all" || normRole === userRoleFilter;
+        const { allCodes } = getUserCompanySummary(u);
+        const companyOk =
+          userCompanyFilter === "all" ||
+          allCodes.includes(normalizeCompanyCode(userCompanyFilter));
         const textOk =
           !userSearchTerm ||
-          `${u.name} ${u.email} ${u.department ?? ""} ${u.jobTitle ?? ""}`
+          `${u.name} ${u.email} ${u.department ?? ""} ${u.jobTitle ?? ""} ${allCodes.join(" ")}`
             .toLocaleLowerCase()
             .includes(userSearchTerm);
-        return roleOk && textOk;
+        return companyOk && textOk;
       }),
-    [users, userRoleFilter, userSearchTerm],
+    [users, userCompanyFilter, userSearchTerm, getUserCompanySummary],
   );
 
   const learnerUsers = useMemo(
@@ -322,20 +374,6 @@ function AdminUsersContent({
     }
   }
 
-  async function handleRoleChange(userId: string, newRole: Role) {
-    setBusy(true);
-    try {
-      await fetchApi("admin/users", "PUT", { userId, role: newRole });
-      setUsers((prev) =>
-        prev.map((u) => (u.id === userId ? { ...u, role: newRole } : u)),
-      );
-    } catch (err) {
-      notify(err);
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function handleDeleteUser(u: UserReport) {
     if (
       !window.confirm(
@@ -411,54 +449,6 @@ function AdminUsersContent({
     a.click();
   }
 
-  function openCoursePermModal(u: UserReport) {
-    const assignableCourses = isAdmin
-      ? adminCourses
-      : adminCourses.filter((c) => c.targetRole !== "admin");
-    setManagingUserCourses(u);
-    if (!u.assignedCourses || u.assignedCourses.includes("all")) {
-      setSelectedCourseIds(assignableCourses.map((c) => c.id));
-    } else {
-      setSelectedCourseIds(u.assignedCourses);
-    }
-  }
-
-  function toggleCourseSelection(courseId: string) {
-    setSelectedCourseIds((prev) =>
-      prev.includes(courseId)
-        ? prev.filter((id) => id !== courseId)
-        : [...prev, courseId],
-    );
-  }
-
-  async function saveUserCoursePermissions() {
-    if (!managingUserCourses) return;
-    setBusy(true);
-    try {
-      const assignableCourses = isAdmin
-        ? adminCourses
-        : adminCourses.filter((c) => c.targetRole !== "admin");
-      const isAll = selectedCourseIds.length === assignableCourses.length;
-      const toSave = isAll ? ["all"] : selectedCourseIds;
-      await fetchApi("admin/users", "PUT", {
-        userId: managingUserCourses.id,
-        assignedCourses: toSave,
-      });
-      setUsers((prev) =>
-        prev.map((item) =>
-          item.id === managingUserCourses.id
-            ? { ...item, assignedCourses: toSave }
-            : item,
-        ),
-      );
-      setManagingUserCourses(null);
-    } catch (err) {
-      notify(err);
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function handleLogout() {
     try {
       window.localStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
@@ -474,19 +464,24 @@ function AdminUsersContent({
     ["catalog", BookOpen, "สำรวจคอร์สเรียน"],
     ["my", GraduationCap, "การเรียนรู้ของฉัน"],
     ["certificates", Award, "ใบประกาศนียบัตร"],
-    [
-      "admin",
-      Settings,
-      isAdmin ? "จัดการระบบ" : "จัดการหลักสูตรและผู้เรียน",
-    ],
+    ...(hasAnyAdminPermission(user)
+      ? [
+          [
+            "admin",
+            Settings,
+            isAdmin ? "จัดการระบบ" : "จัดการหลักสูตรและผู้เรียน",
+          ] as NavItem,
+        ]
+      : []),
   ];
 
   function handleNavigate(v: View) {
     if (v === "profile") {
       setProfileModalOpen(true);
-      setMobile(false);
+      setIsMobileSidebarOpen(false);
       return;
     }
+    setIsMobileSidebarOpen(false);
     if (v === "admin") {
       router.push("/admin/courses");
       return;
@@ -500,10 +495,9 @@ function AdminUsersContent({
         user={user}
         view="admin"
         nav={nav}
-        coursesCount={companyCourses.length}
         editor={null}
-        mobile={mobile}
-        setMobile={setMobile}
+        mobile={isMobileSidebarOpen}
+        setMobile={setIsMobileSidebarOpen}
         navigate={handleNavigate}
         openCreateCourseModal={() => router.push("/admin/courses?create=1")}
         onLogout={handleLogout}
@@ -514,7 +508,7 @@ function AdminUsersContent({
 
       <main
         className={`workspace transition-all duration-300 ease-in-out pt-16 ${
-          isSidebarCollapsed ? "collapsed md:ml-20" : "md:ml-64"
+          isSidebarCollapsed ? "collapsed lg:ml-20" : "lg:ml-64"
         }`}
       >
         <Navbar
@@ -522,8 +516,8 @@ function AdminUsersContent({
           view="admin"
           nav={nav}
           selected={null}
-          mobile={mobile}
-          setMobile={setMobile}
+          mobile={isMobileSidebarOpen}
+          setMobile={setIsMobileSidebarOpen}
           demo={demo}
           fallback={fallback}
           navigate={handleNavigate}
@@ -541,6 +535,10 @@ function AdminUsersContent({
         )}
 
         <div className="content">
+          {!canAccessUsers ? (
+            <AccessDeniedState featureName="จัดการรายชื่อผู้ใช้งาน" />
+          ) : (
+            <>
           {/* Header ส่วนจัดการรายชื่อผู้ใช้งาน */}
           <div className="page-heading">
             <div>
@@ -556,11 +554,18 @@ function AdminUsersContent({
               </h1>
               <p>
                 {isAdmin
-                  ? "กำหนดสิทธิ์ (Role) สร้างบัญชีผู้ใช้ใหม่ ซิงค์บุคลากรจาก Azure Entra ID และกำหนดคอร์สเรียนรายบุคคล"
-                  : "ดูความคืบหน้าการเรียน กำหนดคอร์สเรียนรายบุคคล และส่งออกรายงานผลการอบรมของพนักงานในสังกัด"}
+                  ? "สร้างบัญชีผู้ใช้ใหม่ ซิงค์บุคลากรจาก Azure Entra ID และตรวจสอบรายชื่อผู้ใช้งานแยกตามบริษัท (จัดการสิทธิ์เมนู/คอร์สได้ที่หน้ากำหนดสิทธิ์การใช้งาน)"
+                  : "ดูความคืบหน้าการเรียนและส่งออกรายงานผลการอบรมของพนักงานในสังกัด"}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2.5">
+              <Link
+                href="/admin/permissions"
+                className="secondary inline-flex items-center gap-2 text-decoration-none"
+              >
+                <ShieldCheck size={16} />
+                <span>กำหนดสิทธิ์การใช้งาน</span>
+              </Link>
               <Link
                 href="/admin/courses"
                 className="secondary inline-flex items-center gap-2 text-decoration-none"
@@ -837,50 +842,32 @@ function AdminUsersContent({
                 )}
               </div>
 
-              {isAdmin && (
-                <select
-                  value={userRoleFilter}
-                  onChange={(e) =>
-                    setUserRoleFilter(e.target.value as "all" | Role)
-                  }
-                  aria-label="กรองตามสิทธิ์ผู้ใช้งาน"
-                  style={{
-                    margin: 0,
-                    width: "auto",
-                    minWidth: "160px",
-                    padding: "9px 12px",
-                    fontSize: "13px",
-                  }}
-                >
-                  <option value="all">ทุกสิทธิ์ ({users.length})</option>
-                  <option value="admin">
-                    {ROLE_LABELS.admin} (
-                    {
-                      users.filter((u) => normalizeRole(u.role) === "admin")
-                        .length
-                    }
-                    )
-                  </option>
-                  <option value="manager">
-                    {ROLE_LABELS.manager} (
-                    {
-                      users.filter((u) => normalizeRole(u.role) === "manager")
-                        .length
-                    }
-                    )
-                  </option>
-                  <option value="employee">
-                    {ROLE_LABELS.employee} (
-                    {
-                      users.filter((u) => normalizeRole(u.role) === "employee")
-                        .length
-                    }
-                    )
-                  </option>
-                </select>
-              )}
+              <select
+                value={userCompanyFilter}
+                onChange={(e) => setUserCompanyFilter(e.target.value)}
+                aria-label="กรองตามบริษัท"
+                style={{
+                  margin: 0,
+                  width: "auto",
+                  minWidth: "175px",
+                  padding: "9px 12px",
+                  fontSize: "13px",
+                }}
+              >
+                <option value="all">ทุกบริษัท ({users.length})</option>
+                {mergedCompanyOptions.map((comp) => {
+                  const count = users.filter((u) =>
+                    getUserCompanySummary(u).allCodes.includes(comp.id),
+                  ).length;
+                  return (
+                    <option key={comp.id} value={comp.id}>
+                      {comp.label} ({comp.id}) · {count}
+                    </option>
+                  );
+                })}
+              </select>
 
-              {(userSearchQuery || (isAdmin && userRoleFilter !== "all")) && (
+              {(userSearchQuery || userCompanyFilter !== "all") && (
                 <span className="muted" style={{ fontSize: "13px" }}>
                   พบ {visibleUsers.length} จาก{" "}
                   {isAdmin ? users.length : learnerUsers.length} รายการ
@@ -896,10 +883,7 @@ function AdminUsersContent({
                       <th>
                         {isAdmin ? "ชื่อ / อีเมล" : "ผู้เข้าอบรม / อีเมล"}
                       </th>
-                      {isAdmin && <th>สิทธิ์ (Role)</th>}
-                      <th>
-                        {isAdmin ? "คอร์สที่เข้าถึง" : "คอร์สที่มอบหมาย"}
-                      </th>
+                      <th>บริษัท</th>
                       {!isAdmin && <th>กำลังเรียน</th>}
                       <th>คอร์สที่ผ่าน</th>
                       {isAdmin && (
@@ -913,7 +897,7 @@ function AdminUsersContent({
                     {loadingUsers ? (
                       <tr>
                         <td
-                          colSpan={isAdmin ? 5 : 4}
+                          colSpan={4}
                           style={{
                             textAlign: "center",
                             padding: "36px 16px",
@@ -926,7 +910,7 @@ function AdminUsersContent({
                     ) : visibleUsers.length === 0 ? (
                       <tr>
                         <td
-                          colSpan={isAdmin ? 5 : 4}
+                          colSpan={4}
                           style={{
                             textAlign: "center",
                             padding: "36px 16px",
@@ -949,13 +933,14 @@ function AdminUsersContent({
                               : "ไม่พบข้อมูลผู้เข้าอบรมที่ตรงกับคำค้นหา"}
                           </div>
                           <small style={{ color: "#94a3b8" }}>
-                            ลองเปลี่ยนคำค้นหา หรือรีเซ็ตตัวกรองสิทธิ์
+                            ลองเปลี่ยนคำค้นหา หรือรีเซ็ตตัวกรองบริษัท
                           </small>
                         </td>
                       </tr>
                     ) : (
                       paginatedUsers.map((u) => {
-                        const normRole = normalizeRole(u.role);
+                        const { primary, extras, allCodes } =
+                          getUserCompanySummary(u);
                         const passedCount = u.progress.filter(
                           (p) =>
                             p.passed &&
@@ -985,65 +970,28 @@ function AdminUsersContent({
                                 )}
                               </div>
                             </td>
-                            {isAdmin && (
-                              <td>
-                                <select
-                                  value={normRole}
-                                  disabled={
-                                    busy || (user ? u.id === user.id : false)
-                                  }
-                                  title={
-                                    user && u.id === user.id
-                                      ? "ไม่สามารถเปลี่ยนสิทธิ์ของตนเองได้"
-                                      : "เลือกสิทธิ์ผู้ใช้งาน"
-                                  }
-                                  className={`user-role-select ${
-                                    normRole === "admin"
-                                      ? "role-admin"
-                                      : normRole === "manager"
-                                        ? "role-manager"
-                                        : "role-employee"
-                                  }`}
-                                  onChange={(e) =>
-                                    handleRoleChange(
-                                      u.id,
-                                      e.target.value as Role,
-                                    )
-                                  }
-                                >
-                                  <option value="employee">
-                                    {ROLE_LABELS.employee}
-                                  </option>
-                                  <option value="manager">
-                                    {ROLE_LABELS.manager}
-                                  </option>
-                                  <option value="admin">
-                                    {ROLE_LABELS.admin}
-                                  </option>
-                                </select>
-                              </td>
-                            )}
                             <td>
-                              {canManageCourses(normRole) ? (
-                                <span className="course-perm-badge-managed">
-                                  <Sparkles size={11} /> ทุกคอร์ส
+                              <div
+                                className="inline-flex items-center gap-1.5"
+                                title={
+                                  extras.length > 0
+                                    ? `เข้าถึงได้: ${allCodes.join(", ")}`
+                                    : `บริษัท ${primary}`
+                                }
+                              >
+                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 text-xs font-medium">
+                                  <Building2
+                                    size={12}
+                                    className="text-slate-500 shrink-0"
+                                  />
+                                  <span>{primary}</span>
                                 </span>
-                              ) : (
-                                <button
-                                  type="button"
-                                  className="course-perm-outline-btn"
-                                  onClick={() => openCoursePermModal(u)}
-                                  title="กำหนดว่าผู้ใช้นี้เข้าเรียนคอร์สใดได้บ้าง"
-                                >
-                                  <SlidersHorizontal size={12} />
-                                  <span>
-                                    {!u.assignedCourses ||
-                                    u.assignedCourses.includes("all")
-                                      ? "ทุกคอร์ส"
-                                      : `${u.assignedCourses.length} คอร์ส`}
+                                {extras.length > 0 && (
+                                  <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200/70 text-[10px] font-bold tabular-nums">
+                                    +{extras.length}
                                   </span>
-                                </button>
-                              )}
+                                )}
+                              </div>
                             </td>
                             {!isAdmin && (
                               <td>
@@ -1191,6 +1139,8 @@ function AdminUsersContent({
               </div>
             </div>
           </section>
+            </>
+          )}
         </div>
 
         <footer className="app-footer">
@@ -1201,20 +1151,6 @@ function AdminUsersContent({
           <div className="footer-copy">© 2026 AGE Group</div>
         </footer>
       </main>
-
-      <CourseAccessModal
-        managingUserCourses={managingUserCourses}
-        setManagingUserCourses={setManagingUserCourses}
-        adminCourses={
-          isAdmin
-            ? adminCourses
-            : adminCourses.filter((c) => c.targetRole !== "admin")
-        }
-        selectedCourseIds={selectedCourseIds}
-        setSelectedCourseIds={setSelectedCourseIds}
-        busy={busy}
-        saveUserCoursePermissions={saveUserCoursePermissions}
-      />
 
       <ProfileModal
         isOpen={profileModalOpen}

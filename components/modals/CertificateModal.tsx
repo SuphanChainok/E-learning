@@ -256,30 +256,49 @@ export default function CertificateModal({
             <CornerOrnaments color={theme.cornerAccent} />
 
             {/* Background Faint Watermark Logo */}
-            <div className="certificate-watermark absolute inset-0 flex items-center justify-center pointer-events-none select-none z-0">
-              <Image
-                src={certInfo.logoPath}
-                alt=""
-                width={320}
-                height={320}
-                className="opacity-[0.045] object-contain filter grayscale contrast-125"
-                priority
-              />
-            </div>
+            {certInfo.logoPath && (
+              <div className="certificate-watermark absolute inset-0 flex items-center justify-center pointer-events-none select-none z-0">
+                <Image
+                  src={certInfo.logoPath}
+                  alt=""
+                  width={320}
+                  height={320}
+                  unoptimized={
+                    certInfo.logoPath.startsWith("data:") ||
+                    certInfo.logoPath.startsWith("http")
+                  }
+                  className="opacity-[0.045] object-contain filter grayscale contrast-125"
+                  priority
+                />
+              </div>
+            )}
 
             {/* Content Container */}
             <div className="certificate-content relative z-10 w-full flex flex-col items-center">
               {/* Top Company Brand */}
               <div className="flex items-center gap-3">
-                <div className="w-12 h-12 rounded-xl bg-white border border-slate-200/90 p-1 flex items-center justify-center shadow-xs">
-                  <Image
-                    src={certInfo.logoPath}
-                    alt={certInfo.name}
-                    width={40}
-                    height={40}
-                    className="w-full h-full object-contain"
-                  />
-                </div>
+                {certInfo.logoPath ? (
+                  <div className="w-12 h-12 rounded-xl bg-white border border-slate-200/90 p-1 flex items-center justify-center shadow-xs">
+                    <Image
+                      src={certInfo.logoPath}
+                      alt={certInfo.name}
+                      width={40}
+                      height={40}
+                      unoptimized={
+                        certInfo.logoPath.startsWith("data:") ||
+                        certInfo.logoPath.startsWith("http")
+                      }
+                      className="w-full h-full object-contain"
+                    />
+                  </div>
+                ) : (
+                  <div className="w-10 h-10 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 font-bold text-sm flex items-center justify-center shrink-0">
+                    {(certInfo.badge || certCompany || "CO")
+                      .trim()
+                      .slice(0, 2)
+                      .toUpperCase()}
+                  </div>
+                )}
                 <div className="text-left">
                   <span className="block text-base font-extrabold text-slate-900 tracking-tight leading-none">
                     {certInfo.shortName}

@@ -35,18 +35,30 @@ import {
   sortCoursesLatestFirst,
 } from "../lib/types";
 import { CompanyProvider, useCompany } from "../lib/company-context";
-import { courseProgress } from "../lib/course-progress";
+import { courseProgress, isCourseCompleted } from "../lib/course-progress";
 import { formatLessonTitle } from "../lib/lesson-format";
 import Navbar from "../components/layout/Navbar";
 import Sidebar, { type NavItem } from "../components/layout/Sidebar";
 import EnterpriseLoader from "../components/common/EnterpriseLoader";
 import ViewLoading from "../components/common/ViewLoading";
 import FullScreenLoader from "../components/common/FullScreenLoader";
+import AccessDeniedState from "../components/common/AccessDeniedState";
+import {
+  filterCoursesByAllowedCompanies,
+  getEffectivePermissions,
+  hasAllCompaniesAccess,
+  hasAnyAdminPermission,
+  hasPermission,
+  PERMISSION_FLOW,
+  resolveEffectiveAllowedCompanies,
+  VIEW_TO_PERMISSION,
+} from "../lib/permissions";
 
-// Code-splitting (Lazy Load ทีละหน้า เข้าหน้าไหนโหลดหน้านั้น)
-const DashboardView = dynamic(() => import("../components/views/DashboardView"), {
-  loading: () => <ViewLoading text="กำลังเตรียมข้อมูลแดชบอร์ด..." subtext="กรุณารอสักครู่ ระบบกำลังจัดเตรียมข้อมูลสำหรับคุณ" />,
-});
+// โหลดหน้าหลัก (Dashboard / Login) แบบทันทีไม่ต้องรอ Chunk แยก เพื่อลดเวลาหน้าจอหมุนรอ
+import DashboardView from "../components/views/DashboardView";
+import LoginView from "../components/views/LoginView";
+
+// Code-splitting เฉพาะหน้ารองและหน้าต่าง Modal ที่มีขนาดใหญ่
 const MyCoursesView = dynamic(() => import("../components/views/MyCoursesView"), {
   loading: () => <ViewLoading text="กำลังโหลดคอร์สของฉัน..." />,
 });
@@ -61,9 +73,6 @@ const CertificatesView = dynamic(() => import("../components/views/CertificatesV
 });
 const ClassroomView = dynamic(() => import("../components/views/ClassroomView"), {
   loading: () => <ViewLoading text="กำลังโหลดห้องเรียน..." />,
-});
-const LoginView = dynamic(() => import("../components/views/LoginView"), {
-  loading: () => <ViewLoading text="กำลังโหลดหน้าเข้าสู่ระบบ..." />,
 });
 const ProfileView = dynamic(() => import("../components/views/ProfileView"), {
   loading: () => <ViewLoading text="กำลังโหลดข้อมูลโปรไฟล์..." />,
@@ -85,27 +94,12 @@ function getApiEndpoint(path: string): string {
       ? `/api${path}`
       : `/api/${path}`;
 
-  const configuredBase = (
-    process.env.NEXT_PUBLIC_API_URL ||
-    process.env.NEXT_PUBLIC_SITE_URL ||
-    ""
-  )
-    .trim()
-    .replace(/\/+$/, "");
-
+  // ฝั่ง Client ให้ใช้ Relative Path (/api/...) เสมอ เพื่อไม่ผูกติดกับ IP เครื่อง
   if (typeof window !== "undefined") {
-    if (configuredBase) {
-      try {
-        const cfgUrl = new URL(configuredBase);
-        if (cfgUrl.origin === window.location.origin) {
-          return `${cfgUrl.origin}${normalizedPath}`;
-        }
-      } catch { }
-    }
     return normalizedPath;
   }
 
-  return configuredBase ? `${configuredBase}${normalizedPath}` : normalizedPath;
+  return normalizedPath;
 }
 
 async function safeParseJson(r: Response) {
@@ -194,7 +188,13 @@ async function api(path: string, method = "GET", body?: unknown) {
   if (r.status === 401 && path !== "auth/session" && path !== "auth/login") {
     clearStoredAuthSession();
     if (typeof window !== "undefined") {
-      window.location.reload();
+      fetch("/api/auth/logout", {
+        method: "POST",
+        credentials: "same-origin",
+      }).catch(() => {});
+      if (window.location.pathname !== "/") {
+        window.location.assign("/");
+      }
     }
     throw Error("เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่อีกครั้ง");
   }
@@ -316,12 +316,14 @@ export default function Academy({
   initialCourses = [],
   initialProgress = [],
   initialView = "dashboard",
+  initialCourseId,
 }: {
   initialReady?: boolean;
   initialUser?: PublicUser | null;
   initialCourses?: PublicCourse[];
   initialProgress?: Progress[];
   initialView?: View;
+  initialCourseId?: string;
 }) {
   const [user, setUser] = useState<PublicUser | null>(initialUser);
 
@@ -334,6 +336,7 @@ export default function Academy({
         initialCourses={initialCourses}
         initialProgress={initialProgress}
         initialView={initialView}
+        initialCourseId={initialCourseId}
       />
     </CompanyProvider>
   );
@@ -346,6 +349,7 @@ function AcademyContent({
   initialCourses = [],
   initialProgress = [],
   initialView = "dashboard",
+  initialCourseId,
 }: {
   user: PublicUser | null;
   setUser: (u: PublicUser | null) => void;
@@ -353,10 +357,16 @@ function AcademyContent({
   initialCourses?: PublicCourse[];
   initialProgress?: Progress[];
   initialView?: View;
+  initialCourseId?: string;
 }) {
   const router = useRouter();
-  const { activeCompany, setActiveCompany, companyInfo, refreshCompanies } =
-    useCompany();
+  const {
+    activeCompany,
+    setActiveCompany,
+    companyInfo,
+    allowedCompanies,
+    refreshCompanies,
+  } = useCompany();
   const [ready, setReady] = useState(initialReady),
     [demo, setDemo] = useState(false),
     [fallback, setFallback] = useState(false),
@@ -400,7 +410,11 @@ function AcademyContent({
     [certificate, setCertificate] = useState<PublicCourse | null>(null),
     [profileModalOpen, setProfileModalOpen] = useState(false),
     [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false),
-    [dynamicCategories, setDynamicCategories] = useState<string[]>([]);
+    [dynamicCategories, setDynamicCategories] = useState<string[]>([]),
+    [pendingCourseId, setPendingCourseId] = useState<string | null>(
+      initialCourseId || null,
+    ),
+    [pendingLessonId, setPendingLessonId] = useState<string | null>(null);
 
   const notify = useCallback(
     (e: unknown) => setError(e instanceof Error ? e.message : String(e)),
@@ -446,10 +460,29 @@ function AcademyContent({
     [activeCompany, refreshCategories],
   );
 
+  const initialCompanyRef = useRef<Company>(activeCompany);
+  const activeCompanyLiveRef = useRef<Company>(activeCompany);
+  activeCompanyLiveRef.current = activeCompany;
+  const refreshRef = useRef(refresh);
+  refreshRef.current = refresh;
+  const setActiveCompanyRef = useRef(setActiveCompany);
+  setActiveCompanyRef.current = setActiveCompany;
+  const routerRef = useRef(router);
+  routerRef.current = router;
+  const lastLoadedKeyRef = useRef<string>("");
+  const attemptedCourseFetchRef = useRef<string>("");
+
   useEffect(() => {
+    let cancelled = false;
+    const controller = new AbortController();
+
+    // ป้องกันหน้าหมุนค้างตลอดกาลหาก API ตอบสนองช้าหรือเครือข่ายหลุด
+    const abortTimer = window.setTimeout(() => {
+      controller.abort();
+    }, 8000);
     const safetyTimer = window.setTimeout(() => {
-      setReady(true);
-    }, 3000);
+      if (!cancelled) setReady(true);
+    }, 4000);
 
     const params = new URLSearchParams(window.location.search);
     const oauthError = params.get("error");
@@ -457,7 +490,10 @@ function AcademyContent({
       setError(oauthError);
       window.history.replaceState({}, "", window.location.pathname);
     }
-    const requestedView = params.get("view") as View | null;
+    const rawRequestedView = params.get("view");
+    const requestedView = (
+      rawRequestedView === "classroom" ? "catalog" : rawRequestedView
+    ) as View | null;
     if (
       requestedView &&
       ["dashboard", "catalog", "my", "certificates", "admin", "profile"].includes(
@@ -466,52 +502,279 @@ function AcademyContent({
     ) {
       setView(requestedView);
     }
+    const requestedCompany = normalizeCompanyCode(params.get("company"));
+    let storedCompany = "";
+    try {
+      storedCompany = normalizeCompanyCode(
+        window.localStorage.getItem("aag_active_company"),
+      );
+    } catch {
+      storedCompany = "";
+    }
+    const bootstrapCompany = (requestedCompany ||
+      storedCompany ||
+      initialCompanyRef.current ||
+      "AGE") as Company;
+    if (requestedCompany) {
+      initialCompanyRef.current = requestedCompany as Company;
+      setActiveCompanyRef.current(requestedCompany as Company);
+    } else if (storedCompany) {
+      initialCompanyRef.current = storedCompany as Company;
+    }
+    const requestedCourse = String(
+      params.get("courseId") || params.get("course") || initialCourseId || "",
+    ).trim();
+    if (requestedCourse) {
+      setPendingCourseId(requestedCourse);
+    }
+    const requestedLesson = String(
+      params.get("lessonId") || params.get("lesson") || "",
+    ).trim();
+    if (requestedLesson) {
+      setPendingLessonId(requestedLesson);
+    }
     if (params.get("create") === "1") {
       setView("admin");
-      setEditor(emptyCourse(activeCompany));
+      setEditor(emptyCourse(bootstrapCompany));
       window.history.replaceState({}, "", window.location.pathname);
     }
 
-    api("auth/session")
-      .then(async (d) => {
-        const sessionData = d as ApiResponses["auth/session"] & {
+    async function initSession() {
+      try {
+        // ดึง Session + คอร์ส + ความคืบหน้า + หมวดหมู่ ในคำขอเดียว (ลด Waterfall เหลือ 1 Round-trip)
+        const res = await fetch(
+          `/api/auth/session?bootstrap=1&company=${encodeURIComponent(bootstrapCompany)}`,
+          {
+            method: "GET",
+            credentials: "same-origin",
+            cache: "no-store",
+            headers: getAuthHeaders({ "Content-Type": "application/json" }),
+            signal: controller.signal,
+          },
+        );
+
+        // หาก Session หมดอายุ / ไม่ได้รับอนุญาต (401/403) ให้ล้าง Session เก่าแล้วกลับไปหน้าล็อกอินทันที
+        if (res.status === 401 || res.status === 403) {
+          clearStoredAuthSession();
+          fetch("/api/auth/logout", {
+            method: "POST",
+            credentials: "same-origin",
+          }).catch(() => {});
+          if (!cancelled) {
+            setUser(null);
+            if (window.location.pathname !== "/") {
+              routerRef.current.replace("/");
+            }
+          }
+          return;
+        }
+
+        const sessionData = (await safeParseJson(res)) as ApiResponses["auth/session"] & {
           token?: string;
+          error?: string;
+          courses?: PublicCourse[];
+          progress?: Progress[];
+          categories?: string[];
+          activeCompany?: Company;
         };
-        if (sessionData.user) {
+
+        if (!res.ok) {
+          throw new Error(
+            sessionData?.error || "ไม่สามารถตรวจสอบสถานะการเข้าสู่ระบบได้",
+          );
+        }
+
+        if (cancelled) return;
+
+        if (sessionData.user && sessionData.user.id) {
           setStoredAuthSession(sessionData.token, sessionData.user);
+          setUser(sessionData.user);
         } else {
           clearStoredAuthSession();
+          setUser(null);
         }
-        setUser(sessionData.user);
-        setDemo(sessionData.demo);
-        setFallback(sessionData.fallback);
+        setDemo(Boolean(sessionData.demo));
+        setFallback(Boolean(sessionData.fallback));
         if (sessionData.dbError) setDbError(sessionData.dbError);
-        if (sessionData.user) await refresh(activeCompany);
-      })
-      .catch(notify)
-      .finally(() => {
-        window.clearTimeout(safetyTimer);
-        setReady(true);
-      });
 
-    return () => window.clearTimeout(safetyTimer);
-  }, [notify, refresh, activeCompany, setUser]);
+        if (sessionData.user && sessionData.user.id) {
+          const resolvedComp = (normalizeCompanyCode(sessionData.activeCompany) ||
+            bootstrapCompany) as Company;
+          if (Array.isArray(sessionData.courses) && Array.isArray(sessionData.progress)) {
+            setCourses(sessionData.courses);
+            setProgress(sessionData.progress);
+            if (Array.isArray(sessionData.categories)) {
+              setDynamicCategories(sessionData.categories);
+            }
+            prevCompanyRef.current = resolvedComp;
+            lastLoadedKeyRef.current = `${sessionData.user.id}:${resolvedComp}`;
+          } else {
+            lastLoadedKeyRef.current = `${sessionData.user.id}:${resolvedComp}`;
+            try {
+              await refreshRef.current(resolvedComp);
+            } catch (refreshErr) {
+              lastLoadedKeyRef.current = "";
+              if (!cancelled) notify(refreshErr);
+            }
+          }
+        }
+      } catch (err) {
+        if (cancelled) return;
+        // ล้าง Session ที่อาจเสียหาย/ค้าง แล้วแสดงหน้าล็อกอินพร้อมข้อความแจ้งเตือนแทนการหมุนค้าง
+        clearStoredAuthSession();
+        setUser(null);
+        if (err instanceof Error && err.name === "AbortError") {
+          setError("การเชื่อมต่อใช้เวลานานเกินกำหนด กรุณาลองรีเฟรชหน้าเว็บอีกครั้ง");
+        } else {
+          notify(err);
+        }
+      } finally {
+        window.clearTimeout(abortTimer);
+        window.clearTimeout(safetyTimer);
+        if (!cancelled) {
+          setReady(true);
+        }
+      }
+    }
+
+    void initSession();
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(abortTimer);
+      window.clearTimeout(safetyTimer);
+      controller.abort();
+    };
+  }, [notify, setUser]);
+
+  // รองรับการคลิกลิงก์คอร์สจากการแจ้งเตือน (NotificationMenu) ขณะอยู่หน้าแรกหรือหน้าจัดการหลักสูตร
+  useEffect(() => {
+    function handleOpenCourseEvent(event: Event) {
+      const detail = (
+        event as CustomEvent<{
+          courseId?: string;
+          lessonId?: string;
+          company?: string;
+          view?: View;
+          forceRefresh?: boolean;
+        }>
+      ).detail;
+      if (!detail) return;
+      setEditor(null);
+      if (detail.view) {
+        setView(detail.view);
+      } else {
+        setView("catalog");
+      }
+      const normCompany = normalizeCompanyCode(detail.company);
+      const targetComp = (normCompany ||
+        activeCompanyLiveRef.current ||
+        "AGE") as Company;
+      if (normCompany && normCompany !== activeCompanyLiveRef.current) {
+        setActiveCompanyRef.current(targetComp);
+      }
+      setPendingLessonId(detail.lessonId || null);
+      if (detail.courseId) {
+        attemptedCourseFetchRef.current = "";
+        setPendingCourseId(detail.courseId);
+      }
+      if (detail.forceRefresh || normCompany) {
+        void refreshRef.current(targetComp).catch(notify);
+      }
+    }
+    window.addEventListener("aag:open-course", handleOpenCourseEvent);
+    return () =>
+      window.removeEventListener("aag:open-course", handleOpenCourseEvent);
+  }, [notify]);
+
+  // เปิดคอร์สและบทเรียนเป้าหมายอัตโนมัติเมื่อโหลดรายการคอร์สเสร็จ (จาก deep-link ?courseId=...&lessonId=...)
+  useEffect(() => {
+    if (!pendingCourseId) return;
+
+    const match = courses.find((c) => c.id === pendingCourseId);
+    if (match) {
+      let targetIdx = 0;
+      if (pendingLessonId && Array.isArray(match.lessons)) {
+        const byIdIdx = match.lessons.findIndex((l) => l.id === pendingLessonId);
+        if (byIdIdx >= 0) {
+          targetIdx = byIdIdx;
+        } else if (/^\d+$/.test(pendingLessonId)) {
+          const numIdx = Number(pendingLessonId);
+          if (numIdx >= 0 && numIdx < match.lessons.length) {
+            targetIdx = numIdx;
+          }
+        }
+      }
+
+      window.scrollTo({ top: 0 });
+      setEditor(null);
+      setSelected(match);
+      setLesson(targetIdx);
+      setAnswer(null);
+      setQuizResult("");
+      setPendingCourseId(null);
+      setPendingLessonId(null);
+      attemptedCourseFetchRef.current = "";
+      if (
+        window.location.search.includes("course=") ||
+        window.location.search.includes("courseId=") ||
+        window.location.search.includes("lessonId=") ||
+        window.location.pathname.startsWith("/courses/")
+      ) {
+        window.history.replaceState({}, "", "/");
+      }
+      return;
+    }
+
+    // หากยังไม่พบคอร์สใน state ปัจจุบัน (เช่น เพิ่งสร้าง/อัปเดตใหม่ หรืออยู่ต่างบริษัท) ให้ดึงข้อมูลคอร์สล่าสุด 1 ครั้ง
+    if (
+      ready &&
+      user?.id &&
+      attemptedCourseFetchRef.current !== pendingCourseId
+    ) {
+      attemptedCourseFetchRef.current = pendingCourseId;
+      const targetComp =
+        normalizeCompanyCode(
+          new URLSearchParams(window.location.search).get("company"),
+        ) || activeCompanyLiveRef.current;
+      void refreshRef.current(targetComp as Company).catch(() => {});
+    }
+  }, [pendingCourseId, pendingLessonId, courses, ready, user?.id]);
 
   const prevCompanyRef = useRef<Company>(activeCompany);
+  const currentUserId = user?.id || "";
+  const isActiveCompanyAllowed =
+    allowedCompanies.length === 0 || allowedCompanies.includes(activeCompany);
   useEffect(() => {
-    if (user && ready) {
-      if (prevCompanyRef.current !== activeCompany) {
-        prevCompanyRef.current = activeCompany;
-        setSelected(null);
-        setCategory("ทั้งหมด");
-      }
-      refresh(activeCompany).catch(notify);
+    if (!currentUserId) {
+      lastLoadedKeyRef.current = "";
+      return;
     }
-  }, [activeCompany, user, ready, refresh, notify]);
+    if (!ready || !isActiveCompanyAllowed) return;
+    const companyChanged = prevCompanyRef.current !== activeCompany;
+    if (companyChanged) {
+      prevCompanyRef.current = activeCompany;
+      if (!pendingCourseId) {
+        setSelected(null);
+      }
+      setCategory("ทั้งหมด");
+      setMobile(false);
+    }
+    const fetchKey = `${currentUserId}:${activeCompany}`;
+    if (lastLoadedKeyRef.current === fetchKey) return;
+    lastLoadedKeyRef.current = fetchKey;
+    refreshRef.current(activeCompany).catch((err) => {
+      lastLoadedKeyRef.current = "";
+      notify(err);
+    });
+  }, [activeCompany, currentUserId, ready, isActiveCompanyAllowed, notify]);
 
   // หน้าจัดการหลักสูตร (/admin/courses หรือ /admin) ดึงเฉพาะข้อมูลคอร์ส ไม่ดึงข้อมูลรายชื่อผู้ใช้งาน
+  const canManageAdminCourses = Boolean(
+    user && hasPermission(user, "manage_courses"),
+  );
   useEffect(() => {
-    if (view === "admin" && user && canManageCourses(user.role)) {
+    if (view === "admin" && currentUserId && canManageAdminCourses) {
       const adminPath = activeCompany
         ? `admin/courses?company=${encodeURIComponent(activeCompany)}`
         : "admin/courses";
@@ -521,7 +784,7 @@ function AcademyContent({
         })
         .catch(notify);
     }
-  }, [view, user, activeCompany, notify]);
+  }, [view, currentUserId, canManageAdminCourses, activeCompany, notify]);
 
   const pFor = (id: string) => progress.find((p) => p.courseId === id);
   const videoFor = (courseId: string, lessonId: string) =>
@@ -609,10 +872,11 @@ function AcademyContent({
   }, [courses, activeCompany]);
 
   const percent = (c: PublicCourse) => courseProgress(c, pFor(c.id)).percent;
-  const finished = companyCourses.filter(
-    (c) => courseProgress(c, pFor(c.id)).complete,
+  const isCompleted = (c: PublicCourse) => isCourseCompleted(c, pFor(c.id));
+  const finished = companyCourses.filter((c) => isCompleted(c));
+  const ongoing = companyCourses.filter(
+    (c) => !isCompleted(c) && percent(c) > 0,
   );
-  const ongoing = companyCourses.filter((c) => percent(c) > 0 && percent(c) < 100);
   const certified = finished.filter((c) => pFor(c.id)?.passed);
   const minutes = companyCourses.reduce(
     (n, c) => n + courseProgress(c, pFor(c.id)).seconds / 60,
@@ -779,14 +1043,19 @@ function AcademyContent({
   }
 
   function openCoursePermModal(u: UserReport) {
-    const assignableCourses = isAdminRole(user?.role)
+    const roleCourses = isAdminRole(user?.role)
       ? adminCourses
       : adminCourses.filter((c) => c.targetRole !== "admin");
+    const assignableCourses = filterCoursesByAllowedCompanies(
+      roleCourses,
+      resolveEffectiveAllowedCompanies(u),
+    );
     setManagingUserCourses(u);
     if (!u.assignedCourses || u.assignedCourses.includes("all")) {
       setSelectedCourseIds(assignableCourses.map((c) => c.id));
     } else {
-      setSelectedCourseIds(u.assignedCourses);
+      const eligibleIds = new Set(assignableCourses.map((c) => c.id));
+      setSelectedCourseIds(u.assignedCourses.filter((id) => eligibleIds.has(id)));
     }
   }
 
@@ -794,11 +1063,25 @@ function AcademyContent({
     if (!managingUserCourses) return;
     setBusy(true);
     try {
-      const assignableCourses = isAdminRole(user?.role)
+      const roleCourses = isAdminRole(user?.role)
         ? adminCourses
         : adminCourses.filter((c) => c.targetRole !== "admin");
-      const isAll = selectedCourseIds.length === assignableCourses.length;
-      const toSave = isAll ? ["all"] : selectedCourseIds;
+      const effectiveAllowed =
+        resolveEffectiveAllowedCompanies(managingUserCourses);
+      const assignableCourses = filterCoursesByAllowedCompanies(
+        roleCourses,
+        effectiveAllowed,
+      );
+      const eligibleIds = new Set(assignableCourses.map((c) => c.id));
+      const cleanSelected = selectedCourseIds.filter((id) => eligibleIds.has(id));
+      const hasFullCompanyAccess =
+        effectiveAllowed === null ||
+        hasAllCompaniesAccess(effectiveAllowed, ["AGE", "ABM", "AAG+"]);
+      const isAll =
+        hasFullCompanyAccess &&
+        assignableCourses.length > 0 &&
+        cleanSelected.length === assignableCourses.length;
+      const toSave = isAll ? ["all"] : cleanSelected;
       await api("admin/users", "PUT", {
         userId: managingUserCourses.id,
         assignedCourses: toSave,
@@ -1367,21 +1650,55 @@ function AcademyContent({
       />
     );
 
+  const hasSystemAdminMenu =
+    isAdminRole(user.role) ||
+    hasPermission(user, "manage_users") ||
+    hasPermission(user, "manage_companies") ||
+    hasPermission(user, "manage_permissions");
+
   const nav: NavItem[] = [
     ["dashboard", LayoutDashboard, "ภาพรวมของฉัน"],
     ["catalog", BookOpen, "สำรวจคอร์สเรียน"],
     ["my", GraduationCap, "การเรียนรู้ของฉัน"],
     ["certificates", Award, "ใบประกาศนียบัตร"],
-    ...(canManageCourses(user.role)
+    ...(hasAnyAdminPermission(user)
       ? [
         [
           "admin",
-          isAdminRole(user.role) ? Settings : FolderKanban,
-          isAdminRole(user.role) ? "จัดการระบบ" : "จัดการหลักสูตร",
+          hasSystemAdminMenu ? Settings : FolderKanban,
+          hasSystemAdminMenu ? "จัดการระบบ" : "จัดการหลักสูตร",
         ] as NavItem,
       ]
       : []),
   ];
+
+  const activeViewPermission = VIEW_TO_PERMISSION[view];
+  const isActiveViewAllowed =
+    !activeViewPermission || hasPermission(user, activeViewPermission);
+  const activeViewPermissionLabel = activeViewPermission
+    ? PERMISSION_FLOW.find((item) => item.key === activeViewPermission)?.label
+    : undefined;
+
+  const navigateToFirstAllowedView = () => {
+    const perms = getEffectivePermissions(user);
+    if (perms.includes("dashboard")) {
+      navigate("dashboard");
+      return;
+    }
+    if (perms.includes("catalog")) {
+      navigate("catalog");
+      return;
+    }
+    if (perms.includes("my_learning")) {
+      navigate("my");
+      return;
+    }
+    if (perms.includes("certificates")) {
+      navigate("certificates");
+      return;
+    }
+    navigate("profile");
+  };
 
   return (
     <div className="app">
@@ -1402,7 +1719,7 @@ function AcademyContent({
       />
       <div
         className={`main-area ${
-          isSidebarCollapsed ? "collapsed md:ml-20" : "md:ml-64"
+          isSidebarCollapsed ? "collapsed lg:ml-20" : "lg:ml-64"
         } transition-all duration-300 ease-in-out`}
       >
         <Navbar
@@ -1464,6 +1781,11 @@ function AcademyContent({
                 submitQuiz={submitQuiz}
                 onOpenCertificate={openCertificatePage}
                 notify={notify}
+              />
+            ) : !isActiveViewAllowed ? (
+              <AccessDeniedState
+                featureName={activeViewPermissionLabel}
+                onGoBack={navigateToFirstAllowedView}
               />
             ) : view === "admin" ? (
               <AdminView
@@ -1530,6 +1852,7 @@ function AcademyContent({
                 dynamicCategories={dynamicCategories}
                 setQuery={setQuery}
                 percent={percent}
+                isCompleted={isCompleted}
                 openCourse={openCourse}
                 navigate={navigate}
               />
@@ -1545,6 +1868,7 @@ function AcademyContent({
                 category={category}
                 setCategory={setCategory}
                 percent={percent}
+                isCompleted={isCompleted}
                 openCourse={openCourse}
                 setCertificate={setCertificate}
                 navigate={navigate}
@@ -1568,6 +1892,7 @@ function AcademyContent({
                 setCategory={setCategory}
                 dynamicCategories={dynamicCategories}
                 percent={percent}
+                isCompleted={isCompleted}
                 openCourse={openCourse}
               />
             )}

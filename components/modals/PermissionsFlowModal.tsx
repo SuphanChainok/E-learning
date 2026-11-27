@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, Fragment } from "react";
 import { createPortal } from "react-dom";
 import {
   X,
@@ -12,28 +12,34 @@ import {
   Award,
   CheckCircle2,
   FolderPlus,
-  FileQuestion,
   BarChart3,
   Building2,
+  Users,
   UserCog,
-  Layers,
-  Activity,
   GraduationCap,
   Briefcase,
   Crown,
   Lock,
+  Unlock,
 } from "lucide-react";
 import {
   type PrimaryRole,
   normalizeRole,
   isAdminRole,
 } from "../../lib/types";
+import {
+  PERMISSION_FLOW,
+  getEffectivePermissions,
+  type PermissionKey,
+} from "../../lib/permissions";
 
 export interface PermissionsFlowModalProps {
   isOpen: boolean;
   onClose: () => void;
   userRole?: string | null;
   userCompany?: string;
+  userPermissions?: string[];
+  userAllowedCompanies?: string[];
 }
 
 interface PermissionNode {
@@ -59,111 +65,106 @@ const ROLE_PERMISSIONS: Record<PrimaryRole, RolePermissionConfig> = {
     id: "employee",
     title: "ผู้เข้าอบรม",
     enTitle: "Learner",
-    scopeBadge: "ขอบเขต: เฉพาะหลักสูตรในสังกัดบริษัทตนเอง",
+    scopeBadge: "สิทธิ์พื้นฐาน 4 เมนู (ระดับ 1: การเรียนรู้)",
     description:
-      "สิทธิ์พื้นฐานสำหรับพนักงานในการเข้าเรียนออนไลน์ ทำแบบทดสอบ และรับใบประกาศนียบัตร",
+      "สิทธิ์มาตรฐานสำหรับพนักงานในการเข้าเรียนวิดีโอ/PDF ทำแบบทดสอบอัตโนมัติ และรับใบประกาศนียบัตรตามบริษัทและคอร์สที่ได้รับอนุญาต",
     headerIcon: <GraduationCap size={17} />,
     nodes: [
       {
-        label: "เข้าถึงคอร์สในบริษัท",
-        sublabel: "ดูคอร์สตามสังกัด",
+        label: "1. ภาพรวมของฉัน",
+        sublabel: "สถิติ & คอร์สแนะนำ",
         icon: <BookOpen size={15} className="text-emerald-700 shrink-0" />,
       },
       {
-        label: "รับชมวิดีโอ & บันทึกเวลา",
-        sublabel: "ซิงค์ความคืบหน้าอัตโนมัติ",
+        label: "2. สำรวจคอร์สเรียน",
+        sublabel: "เลือกคอร์สตามบริษัท/สิทธิ์",
         icon: <PlayCircle size={15} className="text-emerald-700 shrink-0" />,
       },
       {
-        label: "ทำแบบทดสอบ",
-        sublabel: "ปลดล็อกเมื่อเรียนครบ 100%",
+        label: "3. การเรียนรู้ของฉัน",
+        sublabel: "Auto-Complete 100% + Quiz",
         icon: <ClipboardCheck size={15} className="text-emerald-700 shrink-0" />,
       },
       {
-        label: "รับใบประกาศนียบัตร",
-        sublabel: "ดาวน์โหลดและพิมพ์ได้ทันที",
+        label: "4. ใบประกาศนียบัตร",
+        sublabel: "เปิดดูและพิมพ์ใบรับรอง PDF",
         icon: <Award size={15} className="text-emerald-700 shrink-0" />,
       },
     ],
     allowedActions: [
-      "เข้าเรียนและจดบันทึกช่วยจำส่วนตัวในทุกบทเรียนของบริษัทตนเอง",
-      "ทำแบบทดสอบวัดผลและดาวน์โหลดใบประกาศนียบัตรเมื่อสอบผ่าน",
+      "เรียนวิดีโอและอ่านเอกสาร PDF จนครบ 100% พร้อมเด้งแบบทดสอบอัตโนมัติและรับใบประกาศนียบัตร",
+      "ตั้งรหัสผ่านครั้งแรกผ่านปุ่ม 'ยังไม่มีรหัสผ่าน?' และสลับบริษัทได้ตามรายการ allowedCompanies",
     ],
     restrictedActions: [
-      "ไม่สามารถสร้าง/แก้ไขคอร์สเรียน หรือสลับไปดูข้อมูลบริษัทอื่นได้",
+      "ไม่สามารถเข้าหน้าจัดการหลักสูตร รายงานผู้เรียน หรือตั้งค่าระบบ (เว้นแต่ Admin ปลดล็อกสิทธิ์เพิ่มเติมให้รายบุคคล)",
     ],
   },
   manager: {
     id: "manager",
-    title: "ผู้จัดการ",
-    enTitle: "Manager",
-    scopeBadge: "ขอบเขต: บริหารจัดการภายในบริษัทที่สังกัด",
+    title: "ผู้จัดการเรียน",
+    enTitle: "Instructor / Manager",
+    scopeBadge: "สิทธิ์มาตรฐาน 6 เมนู (ระดับ 1–2: การเรียนรู้ + การสอนและรายงาน)",
     description:
-      "สิทธิ์ในการสร้างหลักสูตร อัปโหลดวิดีโอ ตั้งค่าข้อสอบ และดูรายงานผลการเรียนของพนักงานในบริษัทตนเอง",
+      "สิทธิ์ในการสร้างหลักสูตร อัปโหลดวิดีโอ/PDF ตั้งชุดข้อสอบหลายข้อ และตรวจสอบรายงานผู้เรียนพร้อม Export Excel 2 ชีตแยกเฉพาะบริษัท",
     headerIcon: <Briefcase size={17} />,
     nodes: [
       {
-        label: "สิทธิ์ผู้เข้าอบรมทั้งหมด",
-        sublabel: "เรียนและรับใบประกาศฯ",
+        label: "1–4. สิทธิ์ผู้เรียนทั้งหมด",
+        sublabel: "เรียน สอบ และรับใบประกาศฯ",
         icon: <CheckCircle2 size={15} className="text-emerald-700 shrink-0" />,
       },
       {
-        label: "สร้าง/แก้ไขคอร์สในบริษัท",
-        sublabel: "อัปโหลดวิดีโอและหน้าปก",
-        icon: <FolderPlus size={15} className="text-emerald-700 shrink-0" />,
+        label: "5. จัดการหลักสูตร",
+        sublabel: "สร้างคอร์ส วิดีโอ/PDF & ข้อสอบ",
+        icon: <FolderPlus size={15} className="text-sky-700 shrink-0" />,
       },
       {
-        label: "จัดการแบบทดสอบ",
-        sublabel: "ตั้งคำถามและเกณฑ์ผ่าน",
-        icon: <FileQuestion size={15} className="text-emerald-700 shrink-0" />,
-      },
-      {
-        label: "ดูรายงานผู้เรียนในบริษัท",
-        sublabel: "ติดตามผลและส่งออก CSV",
-        icon: <BarChart3 size={15} className="text-emerald-700 shrink-0" />,
+        label: "6. รายงานผู้เรียน",
+        sublabel: "รายบุคคล/รายคอร์ส & Excel 2 ชีต",
+        icon: <BarChart3 size={15} className="text-sky-700 shrink-0" />,
       },
     ],
     allowedActions: [
-      "สร้าง แก้ไข และลบหลักสูตรภายใต้บริษัทของตนเอง",
-      "ดูสถิติความคืบหน้าและส่งออกรายงานผู้เรียนเฉพาะในบริษัทตนเอง",
+      "สร้าง แก้ไข และลบหลักสูตร (วิดีโอ MP4/WebM, เอกสาร PDF, แบบทดสอบหลายข้อ) ภายใต้บริษัทที่มีสิทธิ์",
+      "ดูรายงานผู้เรียนแบบ Group by Employee (แยกบริษัท 100%) และส่งออก Excel (.xlsx) 2 ชีต",
     ],
     restrictedActions: [
-      "ไม่สามารถแก้ไขคอร์สของบริษัทอื่น หรือเปลี่ยนบทบาท (Role) ของผู้ใช้ได้",
+      "ไม่สามารถสร้าง/ลบบริษัท ลบบัญชีผู้ใช้งาน หรือเปิด-ปิดสิทธิ์การใช้งานของผู้อื่นได้",
     ],
   },
   admin: {
     id: "admin",
     title: "ผู้ดูแลระบบ",
-    enTitle: "Admin",
-    scopeBadge: "ขอบเขต: สิทธิ์สูงสุดครอบคลุมทุกบริษัท (Global Access)",
+    enTitle: "Admin / Super Admin",
+    scopeBadge: "สิทธิ์เต็มรูปแบบ 9 เมนู (ระดับ 1–4: ครบทั้งระบบ Multi-Company)",
     description:
-      "สิทธิ์เต็มรูปแบบในการบริหารจัดการหลายบริษัท (Multi-Company) กำหนดสิทธิ์ผู้ใช้งาน และดูแลคอร์สทั้งองค์กร",
+      "สิทธิ์ระดับองค์กรในการบริหารบริษัทในเครือ รายชื่อผู้ใช้งาน และกำหนดสิทธิ์เมนู 9 ขั้น + สิทธิ์บริษัท + คอร์สที่เข้าถึงแบบ Real-time",
     headerIcon: <Crown size={17} />,
     nodes: [
       {
-        label: "จัดการทุกบริษัท (Multi-Company)",
-        sublabel: "เพิ่ม/แก้ไขบริษัท & สลับดูได้ทั้งหมด",
-        icon: <Building2 size={15} className="text-emerald-700 shrink-0" />,
+        label: "1–6. เรียนรู้ & การสอน/รายงาน",
+        sublabel: "คอร์ส & รายงาน Excel 2 ชีต",
+        icon: <BarChart3 size={15} className="text-emerald-700 shrink-0" />,
       },
       {
-        label: "กำหนดสิทธิ์ผู้ใช้ (RBAC)",
-        sublabel: "ปรับบทบาท & ซิงค์ Entra ID",
-        icon: <UserCog size={15} className="text-emerald-700 shrink-0" />,
+        label: "7. รายชื่อผู้ใช้งาน",
+        sublabel: "เพิ่ม/ลบ & ซิงค์ Entra ID",
+        icon: <Users size={15} className="text-amber-700 shrink-0" />,
       },
       {
-        label: "จัดการคอร์สข้ามบริษัท",
-        sublabel: "สร้างและดูแลคอร์สทุกบริษัท",
-        icon: <Layers size={15} className="text-emerald-700 shrink-0" />,
+        label: "8. จัดการบริษัท",
+        sublabel: "สร้าง/แก้ไขบริษัทแบบ Dynamic",
+        icon: <Building2 size={15} className="text-amber-700 shrink-0" />,
       },
       {
-        label: "ดูภาพรวมระบบทั้งหมด",
-        sublabel: "รายงานระดับผู้บริหารทั้งเครือ",
-        icon: <Activity size={15} className="text-emerald-700 shrink-0" />,
+        label: "9. กำหนดสิทธิ์การใช้งาน",
+        sublabel: "9 เมนู + บริษัท + คอร์ส Auto-Save",
+        icon: <UserCog size={15} className="text-amber-700 shrink-0" />,
       },
     ],
     allowedActions: [
-      "สร้าง แก้ไข ลบบริษัทในเครือ และสลับบริบทได้ทุกบริษัทบน Navbar",
-      "กำหนดสิทธิ์ผู้ใช้ (Learner / Manager / Admin) และจัดการคอร์สได้ทั้งระบบ",
+      "บริหารบริษัท (/admin/companies) และรายชื่อพนักงานกรองตามบริษัท (/admin/users) พร้อมซิงค์ Microsoft 365",
+      "ควบคุมสิทธิ์เมนู 1–9, บทบาท (Role), สิทธิ์เข้าถึงหลายบริษัท และคอร์สที่เข้าถึงรายบุคคล/แบบกลุ่มที่หน้า /admin/permissions",
     ],
     restrictedActions: [],
   },
@@ -174,11 +175,12 @@ export default function PermissionsFlowModal({
   onClose,
   userRole,
   userCompany,
+  userPermissions,
+  userAllowedCompanies,
 }: PermissionsFlowModalProps) {
   const currentRole = normalizeRole(userRole);
   const isAdmin = isAdminRole(userRole);
 
-  // สำหรับ Admin สามารถเลือกดู 'all' (เปรียบเทียบทุกบทบาท) หรือเลือกดูเฉพาะบทบาทได้
   const [adminFilter, setAdminFilter] = useState<"all" | PrimaryRole>("all");
   const [mounted, setMounted] = useState(false);
 
@@ -204,9 +206,11 @@ export default function PermissionsFlowModal({
 
   if (!isOpen || !mounted) return null;
 
-  // Logic การมองเห็นตามสิทธิ์:
-  // - ถ้าเป็น Admin: ดูได้ทุกบทบาท (ทั้งหมด หรือตามแท็บที่เลือก)
-  // - ถ้าเป็น User ทั่วไป (Learner / Manager): ดูได้เฉพาะแผนผังสิทธิ์ของบทบาทตัวเองเท่านั้น
+  const effectiveMyPermissions: PermissionKey[] = getEffectivePermissions({
+    role: (userRole as PrimaryRole) || "employee",
+    permissions: userPermissions,
+  });
+
   const visibleRoles: RolePermissionConfig[] = isAdmin
     ? adminFilter === "all"
       ? [
@@ -226,7 +230,7 @@ export default function PermissionsFlowModal({
       aria-labelledby="permissions-flow-modal-title"
     >
       <div
-        className="bg-white w-full max-w-2xl rounded-2xl shadow-2xl border border-slate-100 flex flex-col max-h-[85vh] overflow-hidden animate-in zoom-in-95 duration-150"
+        className="bg-white w-full max-w-2xl rounded-2xl shadow-2xl border border-slate-100 flex flex-col max-h-[86vh] overflow-hidden animate-in zoom-in-95 duration-150"
         onClick={(e) => e.stopPropagation()}
       >
         {/* 1. Header */}
@@ -240,12 +244,12 @@ export default function PermissionsFlowModal({
                 id="permissions-flow-modal-title"
                 className="text-base sm:text-lg font-extrabold text-white truncate m-0"
               >
-                สิทธิ์การใช้งานระบบ (Permissions Flow)
+                สิทธิ์การใช้งานระบบ (Access Flow 1–9)
               </h3>
               <p className="text-xs text-emerald-100/80 truncate m-0">
                 {isAdmin
-                  ? "มุมมองผู้ดูแลระบบ: แสดงแผนผังลำดับสิทธิ์ของทุกบทบาทในองค์กร"
-                  : "ตรวจสอบขอบเขตและลำดับสิทธิ์การใช้งานตามบทบาทปัจจุบันของคุณ"}
+                  ? "แสดงสถานะสิทธิ์จริงของบัญชีคุณและแผนผังสิทธิ์มาตรฐานของทุกบทบาท"
+                  : "ตรวจสอบเมนูและบริษัทที่บัญชีของคุณได้รับสิทธิ์ปลดล็อกในปัจจุบัน"}
               </p>
             </div>
           </div>
@@ -260,14 +264,14 @@ export default function PermissionsFlowModal({
           </button>
         </div>
 
-        {/* 2. แถบสลับมุมมอง (แสดงเฉพาะกรณีเป็น Admin) */}
+        {/* 2. แถบสลับมุมมอง (เฉพาะ Admin) */}
         {isAdmin && (
           <div className="p-2.5 bg-slate-50 border-b border-slate-200/80 shrink-0">
             <div className="flex items-center gap-1.5 overflow-x-auto whitespace-nowrap">
               {[
                 { id: "all", label: "ทั้งหมด (ทุกบทบาท)" },
                 { id: "employee", label: "ผู้เข้าอบรม (Learner)" },
-                { id: "manager", label: "ผู้จัดการ (Manager)" },
+                { id: "manager", label: "ผู้จัดการเรียน (Instructor)" },
                 { id: "admin", label: "ผู้ดูแลระบบ (Admin)" },
               ].map((tab) => {
                 const isActive = adminFilter === tab.id;
@@ -281,7 +285,7 @@ export default function PermissionsFlowModal({
                     className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer shrink-0 ${
                       isActive
                         ? "bg-emerald-700 text-white shadow-xs"
-                        : "bg-white text-slate-600 hover:bg-emerald-50 hover:text-emerald-800 border border-slate-200/70"
+                        : "bg-white text-slate-600 hover:bg-emerald-50 hover:text-emerald-800 ring-1 ring-inset ring-slate-200/80"
                     }`}
                   >
                     {tab.label}
@@ -292,8 +296,78 @@ export default function PermissionsFlowModal({
           </div>
         )}
 
-        {/* 3. Body: แผนผังสิทธิ์แบบ Flow (สิทธิ์ --> สิทธิ์ --> สิทธิ์) */}
+        {/* 3. Body */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
+          {/* กล่องแสดงสิทธิ์จริงของบัญชีปัจจุบัน (Live Access Flow 1–9 + บริษัท) */}
+          <div className="rounded-2xl border border-emerald-200/90 bg-emerald-50/35 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="w-7 h-7 rounded-lg bg-emerald-700 text-white flex items-center justify-center shrink-0">
+                  <ShieldCheck size={15} />
+                </span>
+                <div>
+                  <div className="text-xs sm:text-sm font-extrabold text-slate-900">
+                    สิทธิ์ปัจจุบันของบัญชีคุณ (ปลดล็อก {effectiveMyPermissions.length}/{PERMISSION_FLOW.length} เมนู)
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    เชื่อมตรงกับแถบเมนู Sidebar และการเข้าถึงหน้าเว็บแบบ Real-time
+                  </div>
+                </div>
+              </div>
+              {userAllowedCompanies && userAllowedCompanies.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1">
+                  {userAllowedCompanies.map((comp) => (
+                    <span
+                      key={comp}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 border border-blue-200 text-blue-700 text-[10px] font-bold"
+                    >
+                      <Building2 size={10} />
+                      {comp}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {PERMISSION_FLOW.map((item, idx) => {
+                const unlocked = effectiveMyPermissions.includes(item.key);
+                const isLast = idx === PERMISSION_FLOW.length - 1;
+                return (
+                  <Fragment key={item.key}>
+                    <span
+                      className={`px-2 py-1 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 ${
+                        unlocked
+                          ? "bg-white border-emerald-300 text-emerald-800 shadow-2xs"
+                          : "bg-slate-50 border-slate-200 text-slate-400"
+                      }`}
+                    >
+                      <span
+                        className={`w-4 h-4 rounded-full text-[9px] font-bold flex items-center justify-center ${
+                          unlocked
+                            ? "bg-emerald-600 text-white"
+                            : "bg-slate-200 text-slate-500"
+                        }`}
+                      >
+                        {item.order}
+                      </span>
+                      {unlocked ? (
+                        <Unlock size={10} className="text-emerald-600" />
+                      ) : (
+                        <Lock size={10} className="text-slate-400" />
+                      )}
+                      <span>{item.shortLabel}</span>
+                    </span>
+                    {!isLast && (
+                      <ArrowRight size={11} className="text-slate-300 shrink-0" />
+                    )}
+                  </Fragment>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* แผนผังสิทธิ์มาตรฐานแยกตามบทบาท */}
           {visibleRoles.map((roleConfig) => {
             const isMyCurrentRole = roleConfig.id === currentRole;
             return (
@@ -301,7 +375,7 @@ export default function PermissionsFlowModal({
                 key={roleConfig.id}
                 className={`rounded-2xl border p-4 transition-all ${
                   isMyCurrentRole
-                    ? "border-emerald-300 bg-emerald-50/20 shadow-xs"
+                    ? "border-emerald-300 bg-white shadow-xs"
                     : "border-slate-200/90 bg-white"
                 }`}
               >
@@ -318,14 +392,14 @@ export default function PermissionsFlowModal({
                         </h4>
                         {isMyCurrentRole && (
                           <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-amber-400 text-slate-950 shadow-2xs">
-                            สิทธิ์ปัจจุบันของคุณ
+                            บทบาทของคุณ
                           </span>
                         )}
                       </div>
                       <span className="text-[11px] font-semibold text-emerald-700 block">
                         {roleConfig.scopeBadge}
                         {isMyCurrentRole && userCompany
-                          ? ` (${userCompany})`
+                          ? ` · สังกัด ${userCompany}`
                           : ""}
                       </span>
                     </div>
@@ -336,41 +410,36 @@ export default function PermissionsFlowModal({
                   {roleConfig.description}
                 </p>
 
-                {/* แผนผัง Flow แนวนอน: สิทธิ์ --> สิทธิ์ --> สิทธิ์ */}
-                <div className="p-3 rounded-xl bg-white border border-emerald-100/90 shadow-2xs">
+                {/* แผนผัง Flow แนวนอน */}
+                <div className="p-3 rounded-xl bg-slate-50/70 border border-slate-200/70">
                   <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 mb-2">
-                    ลำดับสิทธิ์และการเข้าถึง (Permission Flow)
+                    ลำดับสิทธิ์มาตรฐาน (Default Access Flow)
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
                     {roleConfig.nodes.map((node, idx) => {
                       const isLast = idx === roleConfig.nodes.length - 1;
                       return (
-                        <div
-                          key={idx}
-                          className="flex items-center gap-2 flex-wrap sm:flex-nowrap"
-                        >
-                          {/* การ์ดสิทธิ์ (Permission Node) */}
-                          <div className="bg-emerald-50/60 border border-emerald-200 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium text-emerald-900 flex items-center gap-2 shadow-2xs hover:bg-emerald-100/60 hover:border-emerald-300 transition-colors">
+                        <Fragment key={idx}>
+                          <div className="bg-white border border-emerald-200/90 rounded-xl px-3 py-2 text-xs font-medium text-emerald-900 flex items-center gap-2 shadow-2xs">
                             {node.icon}
                             <div>
-                              <div className="font-bold text-xs text-emerald-950 leading-tight">
+                              <div className="font-bold text-xs text-slate-900 leading-tight">
                                 {node.label}
                               </div>
-                              <div className="text-[10px] text-emerald-700/80 leading-tight mt-0.5">
+                              <div className="text-[10px] text-slate-500 leading-tight mt-0.5">
                                 {node.sublabel}
                               </div>
                             </div>
                           </div>
 
-                          {/* ลูกศรชี้ขวาเชื่อมไปยังสิทธิ์ถัดไป */}
                           {!isLast && (
                             <ArrowRight
-                              size={16}
+                              size={15}
                               className="text-emerald-400 shrink-0 stroke-[2.5]"
                             />
                           )}
-                        </div>
+                        </Fragment>
                       );
                     })}
                   </div>
@@ -408,7 +477,7 @@ export default function PermissionsFlowModal({
         {/* 4. Footer */}
         <div className="px-5 py-3 bg-slate-50 border-t border-slate-100 flex items-center justify-between gap-2 shrink-0">
           <span className="text-[11px] text-slate-500">
-            สิทธิ์ของคุณ:{" "}
+            บทบาทของคุณ:{" "}
             <strong className="text-emerald-800">
               {ROLE_PERMISSIONS[currentRole].title} (
               {ROLE_PERMISSIONS[currentRole].enTitle})

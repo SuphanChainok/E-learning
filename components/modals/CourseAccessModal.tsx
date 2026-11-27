@@ -1,6 +1,6 @@
 "use client";
 import type { Dispatch, SetStateAction } from "react";
-import { X, CheckSquare, Square, Shield, BookOpen, Check } from "lucide-react";
+import { X, CheckSquare, Square, Shield, BookOpen, Check, Building2 } from "lucide-react";
 import {
   type Course,
   type UserReport,
@@ -8,6 +8,10 @@ import {
   resolveCourseCompany,
   type Company,
 } from "../../lib/types";
+import {
+  filterCoursesByAllowedCompanies,
+  resolveEffectiveAllowedCompanies,
+} from "../../lib/permissions";
 
 export interface CourseAccessModalProps {
   managingUserCourses: UserReport | null;
@@ -36,24 +40,41 @@ export default function CourseAccessModal({
 }: CourseAccessModalProps) {
   if (!managingUserCourses) return null;
 
-  const totalCourses = adminCourses.length;
-  const selectedCount = selectedCourseIds.length;
+  const effectiveAllowedCompanies =
+    resolveEffectiveAllowedCompanies(managingUserCourses);
+  const hasCompanyAccess =
+    effectiveAllowedCompanies === null || effectiveAllowedCompanies.length > 0;
+  const scopedAdminCourses = filterCoursesByAllowedCompanies(
+    adminCourses,
+    effectiveAllowedCompanies,
+  );
+  const scopedIdSet = new Set(scopedAdminCourses.map((c) => c.id));
+  const scopedSelectedIds = selectedCourseIds.filter((id) =>
+    scopedIdSet.has(id),
+  );
+
+  const totalCourses = scopedAdminCourses.length;
+  const selectedCount = scopedSelectedIds.length;
   const isAllSelected = totalCourses > 0 && selectedCount === totalCourses;
 
   const handleSelectAll = () => {
-    setSelectedCourseIds(adminCourses.map((c) => c.id));
+    if (!hasCompanyAccess) return;
+    setSelectedCourseIds(scopedAdminCourses.map((c) => c.id));
   };
 
   const handleDeselectAll = () => {
+    if (!hasCompanyAccess) return;
     setSelectedCourseIds([]);
   };
 
   const handleToggleCourse = (courseId: string) => {
-    setSelectedCourseIds((prev) =>
-      prev.includes(courseId)
-        ? prev.filter((id) => id !== courseId)
-        : [...prev, courseId],
-    );
+    if (!scopedIdSet.has(courseId)) return;
+    setSelectedCourseIds((prev) => {
+      const cleaned = prev.filter((id) => scopedIdSet.has(id));
+      return cleaned.includes(courseId)
+        ? cleaned.filter((id) => id !== courseId)
+        : [...cleaned, courseId];
+    });
   };
 
   return (
@@ -114,8 +135,9 @@ export default function CourseAccessModal({
             <div className="flex items-center gap-1 sm:gap-2">
               <button
                 type="button"
+                disabled={!hasCompanyAccess || scopedAdminCourses.length === 0}
                 onClick={handleSelectAll}
-                className="inline-flex items-center gap-1 text-xs sm:text-sm text-emerald-600 hover:text-emerald-700 font-medium px-2.5 py-1 rounded-lg hover:bg-emerald-50 transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1 text-xs sm:text-sm text-emerald-600 hover:text-emerald-700 font-medium px-2.5 py-1 rounded-lg hover:bg-emerald-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
               >
                 <CheckSquare size={14} />
                 เลือกทั้งหมด
@@ -123,8 +145,9 @@ export default function CourseAccessModal({
               <span className="text-gray-300">|</span>
               <button
                 type="button"
+                disabled={!hasCompanyAccess || scopedAdminCourses.length === 0}
                 onClick={handleDeselectAll}
-                className="inline-flex items-center gap-1 text-xs sm:text-sm text-gray-500 hover:text-gray-700 font-medium px-2.5 py-1 rounded-lg hover:bg-gray-100 transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1 text-xs sm:text-sm text-gray-500 hover:text-gray-700 font-medium px-2.5 py-1 rounded-lg hover:bg-gray-100 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
               >
                 <Square size={14} />
                 ไม่เลือกเลย
@@ -135,9 +158,17 @@ export default function CourseAccessModal({
 
         {/* Body: Course List */}
         <div className="max-h-[50vh] overflow-y-auto p-4 sm:p-5 space-y-2.5">
-          {adminCourses.length > 0 ? (
-            adminCourses.map((c) => {
-              const checked = selectedCourseIds.includes(c.id);
+          {!hasCompanyAccess ? (
+            <div className="text-center py-12 px-4">
+              <Building2 size={36} className="mx-auto text-gray-300 mb-2" />
+              <p className="text-sm text-gray-600 font-medium">
+                บัญชีนี้ยังไม่ได้รับสิทธิ์เข้าถึงบริษัทใดๆ
+                กรุณาเปิดสิทธิ์เข้าถึงบริษัทก่อนกำหนดคอร์สเรียน
+              </p>
+            </div>
+          ) : scopedAdminCourses.length > 0 ? (
+            scopedAdminCourses.map((c) => {
+              const checked = scopedSelectedIds.includes(c.id);
               const company = resolveCourseCompany(c);
               const badgeClass =
                 COMPANY_BADGE_STYLE[company] ||

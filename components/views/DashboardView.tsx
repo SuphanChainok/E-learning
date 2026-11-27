@@ -8,8 +8,9 @@ import {
   Play,
   Check,
   CheckCircle2,
+  ClipboardCheck,
   Clock,
-  Sparkles,
+  GraduationCap,
   Leaf,
   Award,
   TrendingUp,
@@ -27,6 +28,12 @@ import {
 } from "../../lib/types";
 import { useCompany } from "../../lib/company-context";
 import CourseCard, { getCourseCoverImage } from "../CourseCard";
+
+const STAT_3D_WRAPPER_CLASS =
+  "pointer-events-none select-none mb-1.5 sm:mb-0 sm:absolute sm:top-1/2 sm:-translate-y-1/2 sm:right-2.5 md:right-4 lg:right-5 xl:right-6 z-0";
+
+const STAT_3D_IMG_CLASS =
+  "w-12 h-12 sm:w-20 sm:h-20 lg:w-24 lg:h-24 xl:w-28 xl:h-28 object-contain mix-blend-multiply group-hover:-translate-y-1 sm:group-hover:-translate-y-2 group-hover:scale-105 transition-all duration-300 pointer-events-none select-none";
 
 interface HeroSlide {
   image: string;
@@ -118,6 +125,7 @@ export interface DashboardViewProps {
   dynamicCategories?: string[];
   setQuery: (q: string) => void;
   percent: (c: PublicCourse) => number;
+  isCompleted?: (c: PublicCourse) => boolean;
   openCourse: (c: PublicCourse, lessonIndex?: number) => void;
   navigate: (v: View) => void;
 }
@@ -134,11 +142,51 @@ export default function DashboardView({
   dynamicCategories,
   setQuery,
   percent,
+  isCompleted,
   openCourse,
   navigate,
 }: DashboardViewProps) {
-  const { companyInfo, activeCompany } = useCompany();
+  const checkCourseCompleted = useCallback(
+    (c: PublicCourse) =>
+      isCompleted ? isCompleted(c) : finished.some((f) => f.id === c.id),
+    [isCompleted, finished],
+  );
+  const { companyInfo, activeCompany, dynamicCompanies } = useCompany();
   const [fetchedCategories, setFetchedCategories] = useState<string[]>([]);
+
+  const { heroCompanyName, heroCompanyDesc } = useMemo(() => {
+    const normalizedCode = normalizeCompanyCode(activeCompany);
+    const dynamicCompany = dynamicCompanies.find(
+      (c) => normalizeCompanyCode(c.id) === normalizedCode,
+    );
+    const isBuiltinCompany = ["AGE", "ABM", "AAG+"].includes(normalizedCode);
+
+    const companyName = (
+      companyInfo.name ||
+      dynamicCompany?.name ||
+      companyInfo.shortName ||
+      activeCompany
+    ).trim();
+
+    const rawDesc = (
+      (isBuiltinCompany
+        ? companyInfo.description || companyInfo.shortDesc || companyInfo.tagline
+        : dynamicCompany?.desc ||
+          dynamicCompany?.description ||
+          (companyInfo.description !== companyName ? companyInfo.description : "") ||
+          companyInfo.tagline) || ""
+    ).trim();
+
+    const companyDesc =
+      rawDesc &&
+      rawDesc !== companyName &&
+      rawDesc !== dynamicCompany?.shortName &&
+      !rawDesc.endsWith(" LEARNING SPACE")
+        ? rawDesc
+        : "พื้นที่เรียนรู้ออนไลน์สำหรับบุคลากร";
+
+    return { heroCompanyName: companyName, heroCompanyDesc: companyDesc };
+  }, [activeCompany, companyInfo, dynamicCompanies]);
 
   useEffect(() => {
     if (dynamicCategories && dynamicCategories.length > 0) return;
@@ -205,15 +253,33 @@ export default function DashboardView({
     ];
   }, [companyCourses, dynamicCategories, fetchedCategories]);
 
-  const baseSlides = COMPANY_SLIDES[activeCompany] || COMPANY_SLIDES.AGE;
+  // สรุปชัดเจนว่าเว็บนี้คือแพลตฟอร์มเรียนรู้ออนไลน์และมีเนื้อหาหลักสูตรด้านใดบ้าง (ดึงจริงตามบริษัท)
+  const heroContentSummary = useMemo(() => {
+    const activeTopics = companyCategories
+      .filter((c) => c.name !== "ทั้งหมด" && c.count > 0)
+      .map((c) => c.name)
+      .slice(0, 3);
+    const totalCourses = companyCourses.length;
+    if (totalCourses > 0 && activeTopics.length > 0) {
+      return `ศูนย์อบรมออนไลน์สำหรับบุคลากร (${totalCourses} หลักสูตร) — ครอบคลุมด้าน ${activeTopics.join(" • ")}`;
+    }
+    if (totalCourses > 0) {
+      return `ศูนย์อบรมออนไลน์และพัฒนาทักษะบุคลากร (${totalCourses} หลักสูตร)`;
+    }
+    return "ศูนย์อบรมออนไลน์และพัฒนาทักษะบุคลากร — เรียนผ่านวิดีโอ เอกสาร และแบบทดสอบวัดผล";
+  }, [companyCategories, companyCourses.length]);
+
+  // ใช้เฉพาะสไลด์ของบริษัทนั้นจริงๆ (หากเป็นบริษัทที่สร้างใหม่และไม่ได้อัปโหลดแบนเนอร์ จะไม่ดึงรูปโรงงาน AGE มาแสดง)
+  const baseSlides = COMPANY_SLIDES[activeCompany] || [];
   const slides = useMemo(() => {
-    if (baseSlides.some((s) => s.image === companyInfo.bannerPath)) {
+    const customBanner = (companyInfo.bannerPath || "").trim();
+    if (!customBanner) {
       return baseSlides;
     }
-    return [
-      { image: companyInfo.bannerPath, alt: companyInfo.name },
-      ...baseSlides,
-    ];
+    if (baseSlides.some((s) => s.image === customBanner)) {
+      return baseSlides;
+    }
+    return [{ image: customBanner, alt: companyInfo.name }, ...baseSlides];
   }, [baseSlides, companyInfo.bannerPath, companyInfo.name]);
 
   const [currentSlide, setCurrentSlide] = useState(0);
@@ -245,7 +311,10 @@ export default function DashboardView({
   const avgOngoingProgress =
     ongoingCount > 0
       ? Math.round(
-        ongoing.reduce((acc, c) => acc + percent(c), 0) / ongoingCount,
+        ongoing.reduce((acc, c) => {
+          const p = percent(c);
+          return acc + (p >= 100 && !checkCourseCompleted(c) ? 95 : p);
+        }, 0) / ongoingCount,
       )
       : 0;
 
@@ -306,46 +375,92 @@ export default function DashboardView({
   return (
     <>
       <section className="hero hero-fullbleed relative z-10">
-        <div className="hero-bg-photo overflow-hidden" aria-hidden="true">
+        {slides.length > 0 ? (
+          <div className="hero-bg-photo overflow-hidden" aria-hidden="true">
+            <div
+              className="hero-slider-track"
+              style={{ transform: `translateX(-${currentSlide * 100}%)` }}
+            >
+              {slides.map((s, idx) => (
+                <div key={idx} className="hero-slider-slide">
+                  <Image
+                    src={s.image}
+                    alt={s.alt}
+                    fill
+                    priority={idx === 0}
+                    loading={idx === 0 ? undefined : "lazy"}
+                    unoptimized={
+                      s.image.startsWith("data:") || s.image.startsWith("http")
+                    }
+                    sizes="(max-width: 1000px) 100vw, 1400px"
+                    className="hero-bg-img"
+                    style={{ objectFit: "cover", objectPosition: "center 28%" }}
+                  />
+                </div>
+              ))}
+            </div>
+            <div className="hero-bg-overlay" />
+          </div>
+        ) : (
           <div
-            className="hero-slider-track"
-            style={{ transform: `translateX(-${currentSlide * 100}%)` }}
+            className="hero-bg-photo overflow-hidden bg-gradient-to-br from-emerald-900 via-emerald-800 to-teal-900"
+            aria-hidden="true"
           >
-            {slides.map((s, idx) => (
-              <div key={idx} className="hero-slider-slide">
-                <Image
-                  src={s.image}
-                  alt={s.alt}
-                  fill
-                  priority={idx === 0}
-                  loading={idx === 0 ? undefined : "lazy"}
-                  sizes="(max-width: 1000px) 100vw, 1400px"
-                  className="hero-bg-img"
-                  style={{ objectFit: "cover", objectPosition: "center 28%" }}
-                />
-              </div>
-            ))}
+            {/* ลวดลาย Grid Pattern บางๆ */}
+            <div
+              className="absolute inset-0 opacity-[0.08]"
+              style={{
+                backgroundImage:
+                  "linear-gradient(to right, rgba(255,255,255,0.4) 1px, transparent 1px), linear-gradient(to bottom, rgba(255,255,255,0.4) 1px, transparent 1px)",
+                backgroundSize: "36px 36px",
+              }}
+            />
+            {/* ลวดลายวงกลมและแสงฟุ้งตกแต่งสมัยใหม่ */}
+            <div className="absolute -top-24 -right-20 w-96 h-96 rounded-full bg-emerald-400/15 blur-3xl pointer-events-none" />
+            <div className="absolute -bottom-28 -left-16 w-80 h-80 rounded-full bg-teal-300/15 blur-3xl pointer-events-none" />
+            <div className="absolute top-1/2 right-10 sm:right-20 -translate-y-1/2 w-72 h-72 rounded-full border border-white/10 pointer-events-none" />
+            <div className="absolute top-1/2 right-20 sm:right-32 -translate-y-1/2 w-48 h-48 rounded-full border border-emerald-300/15 bg-white/[0.02] pointer-events-none" />
           </div>
-          <div className="hero-bg-overlay" />
-        </div>
+        )}
 
-        <div className="hero-copy relative z-10">
-          <span className="hero-label">
-            <Sparkles size={13} /> {companyInfo.name}
-          </span>
-          <h2 className="text-3xl font-bold leading-tight md:text-5xl text-white">
-            เติมทักษะให้วันนี้
-            <br />
-            <em className="font-normal italic">ต่อยอดโอกาสในวันหน้า.</em>
-          </h2>
-          <div className="hero-desc-box">
-            <p className="hero-short-desc">
-              <b>{companyInfo.shortDesc}</b>
-            </p>
-            <p className="hero-full-desc hidden sm:block">
-              {companyInfo.fullDesc}
-            </p>
+        <div className="hero-copy relative z-10 !max-w-3xl">
+          {/* 1. ป้ายบอกประเภทระบบด้านบนสุด (กระชับ) */}
+          <div className="mb-3">
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-400/20 border border-amber-300/45 text-amber-200 text-[11px] sm:text-xs font-bold tracking-wider uppercase backdrop-blur-xs shadow-2xs">
+              <GraduationCap size={14} className="text-amber-300 shrink-0" />
+              <span>ระบบการเรียนรู้ออนไลน์ • E-LEARNING / LMS</span>
+            </span>
           </div>
+
+          {/* 2. หัวข้อหลัก (Headline): ชื่อบริษัทปัจจุบันแบบ Dynamic */}
+          <h2 className="!text-[22px] sm:!text-3xl lg:!text-4xl font-bold !leading-tight text-white !mt-1 !mb-2 text-balance">
+            {heroCompanyName}
+          </h2>
+
+          {/* 3. สรุปชัดเจนว่าเว็บนี้คืออะไร มีเนื้อหาด้านไหน + คำอธิบายบริษัทแบบ Dynamic */}
+          <p className="!text-[13px] sm:!text-[15px] !font-semibold !leading-snug !text-emerald-100 !mb-1.5 line-clamp-2 max-w-2xl">
+            {heroContentSummary}
+          </p>
+          <p className="!text-xs sm:!text-sm !leading-relaxed !text-white/85 !mb-4 line-clamp-2 max-w-2xl">
+            {heroCompanyDesc}
+          </p>
+
+          {/* 4. แท็กจุดเด่นของระบบ E-Learning เหนือปุ่ม CTA */}
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 mb-4">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/10 border border-white/15 text-emerald-50 text-[11px] sm:text-xs font-medium backdrop-blur-xs">
+              <BookOpen size={13} className="text-emerald-200 shrink-0" />
+              <span>หลักสูตรออนไลน์</span>
+            </span>
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/10 border border-white/15 text-emerald-50 text-[11px] sm:text-xs font-medium backdrop-blur-xs">
+              <ClipboardCheck size={13} className="text-amber-200 shrink-0" />
+              <span>แบบทดสอบวัดผล</span>
+            </span>
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/10 border border-white/15 text-emerald-50 text-[11px] sm:text-xs font-medium backdrop-blur-xs">
+              <Award size={13} className="text-amber-300 shrink-0" />
+              <span>ใบประกาศนียบัตร</span>
+            </span>
+          </div>
+
           <div className="hero-actions">
             <button
               type="button"
@@ -359,11 +474,11 @@ export default function DashboardView({
         </div>
       </section>
 
-      {/* การ์ดสถิติ 3 ใบ (3 คอลัมน์สมส่วนบนมือถือ + แสดงกราฟจิ๋วและ Badge เฉพาะจอใหญ่) */}
+      {/* การ์ดสถิติ 3 ใบ (เรียงแนวนอน 3 คอลัมน์ทุกหน้าจอ + ภาพ 3D กะทัดรัดบนมือถือและขนาดใหญ่ฝั่งขวาบนจอใหญ่) */}
       <div className="grid grid-cols-3 gap-2 sm:gap-4 my-5 sm:my-7">
         {/* Card 1: กำลังเรียน พร้อมกราฟคลื่นความเร็วการเรียนรู้ (Sparkline Wave) */}
         <div
-          className="group p-3 sm:p-5 rounded-2xl bg-white border border-gray-100 shadow-xs hover:shadow-md hover:border-emerald-200 hover:-translate-y-0.5 transition-all duration-200 flex flex-col justify-between min-w-0 overflow-hidden select-none cursor-pointer"
+          className="relative group p-2.5 sm:p-5 md:p-4 lg:p-5 sm:min-h-[196px] lg:min-h-[216px] xl:min-h-[228px] rounded-2xl bg-white border border-gray-100 shadow-xs hover:shadow-md hover:border-emerald-200 hover:-translate-y-0.5 transition-all duration-200 flex flex-col justify-between min-w-0 overflow-hidden select-none cursor-pointer"
           onClick={() => {
             if (ongoing.length > 0) openCourse(ongoing[0]);
             else navigate("catalog");
@@ -372,42 +487,49 @@ export default function DashboardView({
           tabIndex={0}
           aria-label="ดูคอร์สที่กำลังเรียน"
         >
-          <div className="flex items-center gap-2 sm:gap-2.5 w-full">
-            <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-emerald-50 text-emerald-600 border border-emerald-100 flex items-center justify-center shrink-0 transition-transform group-hover:scale-105">
-              <BookOpen className="w-4 h-4 sm:w-[19px] sm:h-[19px]" />
+          <div className={STAT_3D_WRAPPER_CLASS} aria-hidden="true">
+            <img
+              src="/images/stats/stat-learning.png"
+              alt=""
+              loading="lazy"
+              className={STAT_3D_IMG_CLASS}
+            />
+          </div>
+
+          <div className="hidden sm:flex relative z-20 items-center gap-2 sm:gap-2.5 w-full">
+            <div className="hidden sm:flex w-9 h-9 xl:w-10 xl:h-10 rounded-xl bg-emerald-50 text-emerald-600 border border-emerald-100 items-center justify-center shrink-0 transition-transform group-hover:scale-105">
+              <BookOpen className="w-[18px] h-[18px] xl:w-[19px] xl:h-[19px]" />
             </div>
-            <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-100 text-[11px] font-semibold tracking-wide whitespace-nowrap">
+            <span className="hidden sm:inline-flex items-center gap-1.5 px-2 xl:px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-100 text-[10px] xl:text-[11px] font-semibold tracking-wide whitespace-nowrap">
               <span className="stat-live-dot" />
               {ongoingCount > 0 ? "กำลังศึกษา" : "พร้อมเรียนรู้"}
             </span>
             <ArrowUpRight className="hidden sm:block w-[17px] h-[17px] ml-auto text-slate-400 group-hover:text-emerald-600 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all shrink-0" />
           </div>
 
-          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 mt-1 w-full">
-            <div className="flex flex-col min-w-0 flex-1">
-              <span className="text-[11px] sm:text-sm font-medium text-gray-500 mt-1.5 sm:mt-2.5 truncate">
-                กำลังเรียน
+          <div className="relative z-10 flex flex-col min-w-0 pr-0 sm:pr-[76px] md:pr-24 lg:pr-26 xl:pr-32 mt-0 sm:mt-2.5">
+            <span className="text-[11px] sm:text-sm font-medium text-gray-500 truncate">
+              กำลังเรียน
+            </span>
+            <div className="flex items-baseline gap-1 mt-0.5 min-w-0">
+              <span className="text-lg sm:text-2xl xl:text-3xl font-bold text-gray-900 leading-tight tabular-nums">
+                {ongoingCount}
               </span>
-              <div className="flex items-baseline gap-1 mt-0.5 min-w-0">
-                <span className="text-xl sm:text-3xl font-bold text-gray-900 leading-tight tabular-nums">
-                  {ongoingCount}
-                </span>
-                <span className="text-[11px] sm:text-sm text-gray-500 font-normal truncate">
-                  คอร์ส
-                </span>
-              </div>
-              <span className="text-[10px] sm:text-xs text-gray-400 mt-1 truncate">
-                {ongoingCount > 0
-                  ? `เฉลี่ย ${avgOngoingProgress}%`
-                  : "เลือกคอร์สเริ่มต้น"}
+              <span className="text-[10px] sm:text-sm text-gray-500 font-normal truncate">
+                คอร์ส
               </span>
             </div>
+            <span className="text-[10px] sm:text-xs text-gray-400 mt-0.5 truncate">
+              {ongoingCount > 0
+                ? `เฉลี่ย ${avgOngoingProgress}%`
+                : "เลือกคอร์สเริ่มต้น"}
+            </span>
 
-            <div className="flex flex-col items-end justify-end w-full sm:w-20 lg:w-[120px] shrink-0">
+            <div className="flex flex-col justify-end w-full sm:max-w-[105px] lg:max-w-[125px] xl:max-w-[155px] mt-2 sm:mt-2.5 overflow-hidden">
               <svg
                 viewBox="0 0 160 40"
                 preserveAspectRatio="none"
-                className="h-8 w-full sm:h-10 overflow-hidden"
+                className="h-5 w-full sm:h-7 overflow-hidden"
               >
                 <defs>
                   <linearGradient id="wave-grad-emerald" x1="0" y1="0" x2="0" y2="1">
@@ -445,42 +567,49 @@ export default function DashboardView({
 
         {/* Card 2: เรียนสำเร็จแล้ว พร้อมกราฟวงกลม Radial Donut Gauge */}
         <div
-          className="group p-3 sm:p-5 rounded-2xl bg-white border border-gray-100 shadow-xs hover:shadow-md hover:border-emerald-200 hover:-translate-y-0.5 transition-all duration-200 flex flex-col justify-between min-w-0 overflow-hidden select-none cursor-pointer"
+          className="relative group p-2.5 sm:p-5 md:p-4 lg:p-5 sm:min-h-[196px] lg:min-h-[216px] xl:min-h-[228px] rounded-2xl bg-white border border-gray-100 shadow-xs hover:shadow-md hover:border-emerald-200 hover:-translate-y-0.5 transition-all duration-200 flex flex-col justify-between min-w-0 overflow-hidden select-none cursor-pointer"
           onClick={() => navigate("certificates")}
           role="button"
           tabIndex={0}
           aria-label="ดูใบประกาศนียบัตรและคอร์สที่จบแล้ว"
         >
-          <div className="flex items-center gap-2 sm:gap-2.5 w-full">
-            <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-teal-50 text-teal-600 border border-teal-100 flex items-center justify-center shrink-0 transition-transform group-hover:scale-105">
-              <CheckCircle2 className="w-4 h-4 sm:w-[19px] sm:h-[19px]" />
+          <div className={STAT_3D_WRAPPER_CLASS} aria-hidden="true">
+            <img
+              src="/images/stats/stat-completed.png"
+              alt=""
+              loading="lazy"
+              className={STAT_3D_IMG_CLASS}
+            />
+          </div>
+
+          <div className="hidden sm:flex relative z-20 items-center gap-2 sm:gap-2.5 w-full">
+            <div className="hidden sm:flex w-9 h-9 xl:w-10 xl:h-10 rounded-xl bg-teal-50 text-teal-600 border border-teal-100 items-center justify-center shrink-0 transition-transform group-hover:scale-105">
+              <CheckCircle2 className="w-[18px] h-[18px] xl:w-[19px] xl:h-[19px]" />
             </div>
-            <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-teal-50 text-teal-700 border border-teal-100 text-[11px] font-semibold tracking-wide whitespace-nowrap">
+            <span className="hidden sm:inline-flex items-center gap-1.5 px-2 xl:px-2.5 py-0.5 rounded-full bg-teal-50 text-teal-700 border border-teal-100 text-[10px] xl:text-[11px] font-semibold tracking-wide whitespace-nowrap">
               {completionRate}% สำเร็จ
             </span>
             <ArrowUpRight className="hidden sm:block w-[17px] h-[17px] ml-auto text-slate-400 group-hover:text-emerald-600 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all shrink-0" />
           </div>
 
-          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 mt-1 w-full">
-            <div className="flex flex-col min-w-0 flex-1">
-              <span className="text-[11px] sm:text-sm font-medium text-gray-500 mt-1.5 sm:mt-2.5 truncate">
-                เรียนสำเร็จแล้ว
+          <div className="relative z-10 flex flex-col min-w-0 pr-0 sm:pr-[76px] md:pr-24 lg:pr-26 xl:pr-32 mt-0 sm:mt-2.5">
+            <span className="text-[11px] sm:text-sm font-medium text-gray-500 truncate">
+              เรียนสำเร็จแล้ว
+            </span>
+            <div className="flex items-baseline gap-1 mt-0.5 min-w-0">
+              <span className="text-lg sm:text-2xl xl:text-3xl font-bold text-gray-900 leading-tight tabular-nums">
+                {finishedCount}
               </span>
-              <div className="flex items-baseline gap-1 mt-0.5 min-w-0">
-                <span className="text-xl sm:text-3xl font-bold text-gray-900 leading-tight tabular-nums">
-                  {finishedCount}
-                </span>
-                <span className="text-[11px] sm:text-sm text-gray-500 font-normal truncate">
-                  คอร์ส
-                </span>
-              </div>
-              <span className="text-[10px] sm:text-xs text-gray-400 mt-1 truncate">
-                {`จาก ${totalCompanyCourses} คอร์ส`}
+              <span className="text-[10px] sm:text-sm text-gray-500 font-normal truncate">
+                คอร์ส
               </span>
             </div>
+            <span className="text-[10px] sm:text-xs text-gray-400 mt-0.5 truncate">
+              {`จาก ${totalCompanyCourses} คอร์ส`}
+            </span>
 
-            <div className="flex items-center justify-center self-end sm:self-auto shrink-0">
-              <svg className="w-10 h-10 sm:w-12 sm:h-12 lg:w-14 lg:h-14" viewBox="0 0 56 56">
+            <div className="flex items-center gap-1.5 sm:gap-2.5 w-full sm:max-w-[110px] lg:max-w-[130px] xl:max-w-[155px] mt-1.5 sm:mt-2 overflow-hidden">
+              <svg className="w-6 h-6 sm:w-10 sm:h-10 xl:w-11 xl:h-11 shrink-0" viewBox="0 0 56 56">
                 <defs>
                   <linearGradient id="donut-grad-teal" x1="0" y1="0" x2="1" y2="1">
                     <stop offset="0%" stopColor="#059669" />
@@ -519,51 +648,64 @@ export default function DashboardView({
                   {completionRate}%
                 </text>
               </svg>
+              <div className="flex-1 h-1 sm:h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-gradient-to-r from-emerald-600 to-teal-500 rounded-full transition-all duration-700"
+                  style={{ width: `${Math.max(4, completionRate)}%` }}
+                />
+              </div>
             </div>
           </div>
         </div>
 
         {/* Card 3: เวลาที่ใช้เรียนรู้ พร้อมกราฟแท่ง 7 วัน (Weekly Activity Bar Chart) */}
-        <div className="group p-3 sm:p-5 rounded-2xl bg-white border border-gray-100 shadow-xs hover:shadow-md hover:border-emerald-200 hover:-translate-y-0.5 transition-all duration-200 flex flex-col justify-between min-w-0 overflow-hidden select-none">
-          <div className="flex items-center gap-2 sm:gap-2.5 w-full">
-            <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-amber-50 text-amber-600 border border-amber-100 flex items-center justify-center shrink-0 transition-transform group-hover:scale-105">
-              <Clock className="w-4 h-4 sm:w-[19px] sm:h-[19px]" />
+        <div className="relative group p-2.5 sm:p-5 md:p-4 lg:p-5 sm:min-h-[196px] lg:min-h-[216px] xl:min-h-[228px] rounded-2xl bg-white border border-gray-100 shadow-xs hover:shadow-md hover:border-emerald-200 hover:-translate-y-0.5 transition-all duration-200 flex flex-col justify-between min-w-0 overflow-hidden select-none">
+          <div className={STAT_3D_WRAPPER_CLASS} aria-hidden="true">
+            <img
+              src="/images/stats/stat-time.png"
+              alt=""
+              loading="lazy"
+              className={STAT_3D_IMG_CLASS}
+            />
+          </div>
+
+          <div className="hidden sm:flex relative z-20 items-center gap-2 sm:gap-2.5 w-full">
+            <div className="hidden sm:flex w-9 h-9 xl:w-10 xl:h-10 rounded-xl bg-amber-50 text-amber-600 border border-amber-100 items-center justify-center shrink-0 transition-transform group-hover:scale-105">
+              <Clock className="w-[18px] h-[18px] xl:w-[19px] xl:h-[19px]" />
             </div>
-            <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-100 text-[11px] font-semibold tracking-wide whitespace-nowrap">
+            <span className="hidden sm:inline-flex items-center gap-1.5 px-2 xl:px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-100 text-[10px] xl:text-[11px] font-semibold tracking-wide whitespace-nowrap">
               <Flame size={12} className="text-amber-500 shrink-0" />
               KEEP IT UP
             </span>
             <TrendingUp className="hidden sm:block w-[17px] h-[17px] ml-auto text-emerald-600 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 shrink-0" />
           </div>
 
-          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 mt-1 w-full">
-            <div className="flex flex-col min-w-0 flex-1">
-              <span className="text-[11px] sm:text-sm font-medium text-gray-500 mt-1.5 sm:mt-2.5 truncate">
-                เวลาที่ใช้เรียนรู้
+          <div className="relative z-10 flex flex-col min-w-0 pr-0 sm:pr-[76px] md:pr-24 lg:pr-26 xl:pr-32 mt-0 sm:mt-2.5">
+            <span className="text-[11px] sm:text-sm font-medium text-gray-500 truncate">
+              เวลาที่ใช้เรียนรู้
+            </span>
+            <div className="flex items-baseline gap-1 mt-0.5 min-w-0">
+              <span className="text-lg sm:text-2xl xl:text-3xl font-bold text-gray-900 leading-tight tabular-nums">
+                {formattedMinutes}
               </span>
-              <div className="flex items-baseline gap-1 mt-0.5 min-w-0">
-                <span className="text-xl sm:text-3xl font-bold text-gray-900 leading-tight tabular-nums">
-                  {formattedMinutes}
-                </span>
-                <span className="text-[11px] sm:text-sm text-gray-500 font-normal truncate">
-                  นาที
-                </span>
-              </div>
-              <span className="text-[10px] sm:text-xs text-gray-400 mt-1 truncate">
-                {formattedMinutes >= 60
-                  ? `รวม ${(formattedMinutes / 60).toFixed(1)} ชม.`
-                  : "สะสมในระบบ"}
+              <span className="text-[10px] sm:text-sm text-gray-500 font-normal truncate">
+                นาที
               </span>
             </div>
+            <span className="text-[10px] sm:text-xs text-gray-400 mt-0.5 truncate">
+              {formattedMinutes >= 60
+                ? `รวม ${(formattedMinutes / 60).toFixed(1)} ชม.`
+                : "สะสมในระบบ"}
+            </span>
 
-            <div className="flex items-end justify-between gap-[3px] sm:gap-1 h-8 w-full sm:h-10 sm:w-20 lg:h-[58px] lg:w-36 shrink-0">
+            <div className="flex items-end justify-between gap-[2px] sm:gap-1 h-6 sm:h-9 xl:h-11 w-full sm:max-w-[105px] lg:max-w-[125px] xl:max-w-[155px] mt-2 sm:mt-2.5 overflow-hidden">
               {weeklyActivity.map((day, idx) => (
                 <div
                   key={idx}
                   className="flex flex-col items-center justify-end flex-1 h-full min-w-0"
                   title={`${day.name}: ระดับกิจกรรม ${day.heightPct}%`}
                 >
-                  <div className="w-full max-w-[8px] sm:max-w-[10px] lg:max-w-[12px] flex-1 bg-slate-100 rounded-full flex items-end overflow-hidden">
+                  <div className="w-full max-w-[5px] sm:max-w-[8px] xl:max-w-[10px] flex-1 bg-slate-100 rounded-full flex items-end overflow-hidden">
                     <div
                       className={`w-full rounded-full min-h-[3px] transition-all duration-500 ${
                         day.isToday
@@ -574,7 +716,7 @@ export default function DashboardView({
                     />
                   </div>
                   <span
-                    className={`hidden lg:block text-[9px] leading-none mt-1 ${
+                    className={`hidden xl:block text-[9px] leading-none mt-1 ${
                       day.isToday
                         ? "text-emerald-700 font-bold"
                         : "text-slate-400 font-medium"
@@ -589,21 +731,31 @@ export default function DashboardView({
         </div>
       </div>
 
-      {ongoing.length > 0 && (
-        <section className="continue">
-          <div>
-            <span className="eyebrow">PICK UP WHERE YOU LEFT OFF</span>
-            <h3>{ongoing[0].title}</h3>
-            <div className="progress">
-              <i style={{ width: percent(ongoing[0]) + "%" }} />
+      {ongoing.length > 0 && (() => {
+        const ongoingLead = ongoing[0];
+        const ongoingLeadPct = percent(ongoingLead);
+        const ongoingLeadAwaitingQuiz =
+          ongoingLeadPct >= 100 && !checkCourseCompleted(ongoingLead);
+        return (
+          <section className="continue">
+            <div>
+              <span className="eyebrow">PICK UP WHERE YOU LEFT OFF</span>
+              <h3>{ongoingLead.title}</h3>
+              <div className="progress">
+                <i
+                  style={{
+                    width: `${ongoingLeadAwaitingQuiz ? 95 : ongoingLeadPct}%`,
+                  }}
+                />
+              </div>
             </div>
-          </div>
-          <button className="primary" onClick={() => openCourse(ongoing[0])}>
-            <Play size={16} />
-            เรียนต่อ
-          </button>
-        </section>
-      )}
+            <button className="primary" onClick={() => openCourse(ongoingLead)}>
+              <Play size={16} />
+              {ongoingLeadAwaitingQuiz ? "ทำแบบทดสอบ" : "เรียนต่อ"}
+            </button>
+          </section>
+        );
+      })()}
 
       {featuredCourse && (
         <section className="showroom-spotlight">
@@ -690,6 +842,7 @@ export default function DashboardView({
               key={c.id}
               course={c}
               percent={percent}
+              isCompleted={checkCourseCompleted(c)}
               openCourse={openCourse}
               priority={index <= 2}
               isFlipped={flippedCardId === c.id}

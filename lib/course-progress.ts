@@ -87,3 +87,32 @@ export function courseProgress(course: PublicCourse, progress?: Progress) {
     complete,
   };
 }
+
+/** ตรวจสอบว่าคอร์สนี้มีข้อสอบวัดผลหลังเรียนหรือไม่ */
+export function courseHasQuiz(
+  course: Pick<PublicCourse, "quiz" | "quizzes">,
+): boolean {
+  if (
+    Array.isArray(course.quizzes) &&
+    course.quizzes.some((q) => Boolean(q?.question?.trim()))
+  ) {
+    return true;
+  }
+  return Boolean(course.quiz?.question?.trim());
+}
+
+/**
+ * ตรวจสอบว่าผู้เรียนเรียนจบคอร์สอย่างสมบูรณ์แล้วหรือยัง:
+ * - ต้องเรียนบทเรียนครบ 100% และหากคอร์สมีแบบทดสอบต้องสอบผ่านแล้ว (`passed === true`)
+ */
+export function isCourseCompleted(
+  course: PublicCourse,
+  progress?: Progress,
+): boolean {
+  const lessonsDone = courseProgress(course, progress).complete;
+  if (!lessonsDone) return false;
+  if (courseHasQuiz(course)) {
+    return progress?.passed === true;
+  }
+  return true;
+}

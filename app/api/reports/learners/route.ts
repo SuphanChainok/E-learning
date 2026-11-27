@@ -16,6 +16,7 @@ import {
   type User,
   type VideoProgress,
 } from "../../../../lib/types.ts";
+import { hasPermission } from "../../../../lib/permissions.ts";
 import { buildLearnerReports } from "../../../../lib/learner-reports.ts";
 
 export const runtime = "nodejs";
@@ -48,8 +49,11 @@ export async function GET(req: NextRequest) {
 
     const currentUser = await userBy("id", session.id);
     const effectiveRole = currentUser?.role ?? session.role;
+    const hasReportAccess =
+      canViewLearnerReports(effectiveRole) ||
+      hasPermission(currentUser, "learner_reports");
 
-    if (!canViewLearnerReports(effectiveRole)) {
+    if (!hasReportAccess) {
       return NextResponse.json(
         {
           ok: false,
@@ -84,8 +88,8 @@ export async function GET(req: NextRequest) {
     );
     const allowedCompanies = Array.isArray(currentUser?.allowedCompanies)
       ? currentUser.allowedCompanies
-          .map((c) => normalizeCompanyCode(c))
-          .filter(Boolean)
+        .map((c) => normalizeCompanyCode(c))
+        .filter(Boolean)
       : [];
 
     // ตรวจสอบสิทธิ์บริษัทสำหรับ Instructor/Manager (ห้ามแอบดูรายงานข้ามบริษัท)

@@ -166,15 +166,28 @@ export default function ProfileView({
           {/* Company Card Info */}
           {companyConfig && (
             <div className="mt-6 w-full p-4 bg-slate-50 border border-slate-100 rounded-2xl flex items-center gap-3 text-left">
-              <div className="w-12 h-12 bg-white rounded-xl p-1.5 border border-slate-200/80 flex items-center justify-center flex-shrink-0 shadow-xs">
-                <Image
-                  src={companyConfig.logoPath}
-                  alt={companyConfig.name}
-                  width={36}
-                  height={36}
-                  className="object-contain"
-                />
-              </div>
+              {companyConfig.logoPath ? (
+                <div className="w-12 h-12 bg-white rounded-xl p-1.5 border border-slate-200/80 flex items-center justify-center flex-shrink-0 shadow-xs">
+                  <Image
+                    src={companyConfig.logoPath}
+                    alt={companyConfig.name}
+                    width={36}
+                    height={36}
+                    unoptimized={
+                      companyConfig.logoPath.startsWith("data:") ||
+                      companyConfig.logoPath.startsWith("http")
+                    }
+                    className="object-contain"
+                  />
+                </div>
+              ) : (
+                <div className="w-10 h-10 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 font-bold text-sm flex items-center justify-center shrink-0">
+                  {(companyConfig.badge || user.company || "CO")
+                    .trim()
+                    .slice(0, 2)
+                    .toUpperCase()}
+                </div>
+              )}
               <div className="min-w-0 flex-1">
                 <span className="block text-xs font-bold text-slate-800 truncate">
                   {companyConfig.name}

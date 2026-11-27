@@ -72,6 +72,9 @@ export async function connectToDatabase(): Promise<Db> {
     console.log(`[MongoDB] Initializing connection to database "${dbName}"...`);
     const client = new MongoClient(composedUri, {
       serverSelectionTimeoutMS: 5000,
+      connectTimeoutMS: 5000,
+      maxPoolSize: 20,
+      minPoolSize: 2,
     });
 
     globals.aagMongo = client

@@ -21,7 +21,9 @@ import {
   AlertTriangle,
   CheckCircle2,
 } from "lucide-react";
-import { isAdminRole } from "../../../lib/types.ts";
+import { isAdminRole, type PublicUser } from "../../../lib/types.ts";
+import { hasPermission } from "../../../lib/permissions";
+import AccessDeniedState from "../../../components/common/AccessDeniedState";
 
 export interface CompanyRow {
   id: string;
@@ -79,6 +81,8 @@ export default function AdminCompaniesPage() {
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
   const [isAdmin, setIsAdmin] = useState(false);
+  const [currentUser, setCurrentUser] = useState<PublicUser | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
   // Modal State
@@ -97,6 +101,7 @@ export default function AdminCompaniesPage() {
   // Delete Confirm Modal
   const [deleteTarget, setDeleteTarget] = useState<CompanyRow | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [failedLogos, setFailedLogos] = useState<Record<string, boolean>>({});
 
   const bannerFileInputRef = useRef<HTMLInputElement>(null);
   const logoFileInputRef = useRef<HTMLInputElement>(null);
@@ -116,11 +121,20 @@ export default function AdminCompaniesPage() {
       }
 
       const authData = await authRes.json();
-      if (authData.user && isAdminRole(authData.user.role)) {
+      setCurrentUser(authData.user || null);
+      if (
+        authData.user &&
+        (isAdminRole(authData.user.role) ||
+          hasPermission(authData.user, "manage_companies"))
+      ) {
         setIsAdmin(true);
+      } else {
+        setIsAdmin(false);
       }
+      setAuthChecked(true);
     } catch (e) {
       console.error("Failed to load companies:", e);
+      setAuthChecked(true);
     } finally {
       setLoading(false);
     }
@@ -280,6 +294,18 @@ export default function AdminCompaniesPage() {
     );
   });
 
+  const canAccessCompanies = Boolean(
+    currentUser && hasPermission(currentUser, "manage_companies"),
+  );
+
+  if (authChecked && !canAccessCompanies) {
+    return (
+      <div className="min-h-screen bg-slate-50 p-4 sm:p-8 flex items-center justify-center">
+        <AccessDeniedState featureName="จัดการบริษัท" />
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-slate-50 p-4 sm:p-8">
       <div className="max-w-7xl mx-auto space-y-6">
@@ -408,19 +434,28 @@ export default function AdminCompaniesPage() {
                         {/* ชื่อบริษัท + โลโก้ */}
                         <td className="py-3.5 px-4">
                           <div className="flex items-center gap-3">
-                            <div className="w-10 h-10 rounded-xl bg-slate-100 border border-slate-200 overflow-hidden flex items-center justify-center p-1 shrink-0">
-                              {logoSrc ? (
+                            {logoSrc && !failedLogos[comp.id] ? (
+                              <div className="w-10 h-10 rounded-xl bg-white border border-slate-200 overflow-hidden flex items-center justify-center p-1 shrink-0">
                                 <img
                                   src={logoSrc}
                                   alt={comp.name}
                                   className="w-full h-full object-contain"
+                                  onError={() =>
+                                    setFailedLogos((prev) => ({
+                                      ...prev,
+                                      [comp.id]: true,
+                                    }))
+                                  }
                                 />
-                              ) : (
-                                <span className="font-extrabold text-xs text-slate-600">
-                                  {comp.id.slice(0, 3)}
-                                </span>
-                              )}
-                            </div>
+                              </div>
+                            ) : (
+                              <div className="w-10 h-10 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 font-bold text-sm flex items-center justify-center shrink-0">
+                                {(comp.id || comp.name || "CO")
+                                  .trim()
+                                  .slice(0, 2)
+                                  .toUpperCase()}
+                              </div>
+                            )}
                             <div className="min-w-0">
                               <div className="font-bold text-slate-900 truncate">
                                 {comp.name}

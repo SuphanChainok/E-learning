@@ -5,13 +5,17 @@ import Image from "next/image";
 import {
   BookOpen,
   ArrowUpRight,
+  ClipboardCheck,
   Clock,
+  Medal,
   Play,
+  RotateCcw,
   RotateCw,
   X,
   FileText,
 } from "lucide-react";
 import type { PublicCourse, Course, Company } from "../lib/types";
+import { courseHasQuiz } from "../lib/course-progress";
 
 const DEFAULT_LESSON_COVERS = [
   "/images/courses/age-real-1.jpg",
@@ -60,6 +64,7 @@ export interface CourseCardProps {
   percent: (c: PublicCourse) => number;
   openCourse: (c: PublicCourse, lessonIndex?: number) => void;
   priority?: boolean;
+  isCompleted?: boolean;
   // Props สำหรับ Controlled Flip จาก Parent Component
   isFlipped?: boolean;
   onFlip?: () => void;
@@ -70,6 +75,7 @@ export default function CourseCard({
   percent,
   openCourse,
   priority = false,
+  isCompleted: isCompletedProp,
   isFlipped: controlledFlipped,
   onFlip,
 }: CourseCardProps) {
@@ -86,6 +92,11 @@ export default function CourseCard({
   };
 
   const pct = percent(c);
+  const hasQuiz = courseHasQuiz(c);
+  const isLessonsDone = pct >= 100;
+  const isCompleted =
+    isCompletedProp !== undefined ? isCompletedProp : isLessonsDone && !hasQuiz;
+  const isAwaitingQuiz = isLessonsDone && !isCompleted;
   const coverSrc = getCourseCoverImage(c);
 
   // ข้อมูลวิดีโอบทเรียน (Playlist) พร้อมรูป Thumbnail ที่แยกแตกต่างกันในแต่ละบทเรียน
@@ -138,9 +149,9 @@ export default function CourseCard({
         : "bg-emerald-50 text-emerald-700 border border-emerald-200/80";
 
   return (
-    // 1. โครงสร้างหลัก (Root): ความสูง h-[275px] บนมือถือ (2 คอลัมน์) และ sm:h-[360px] บนจอใหญ่
+    // 1. โครงสร้างหลัก (Root): ความสูง h-[285px] บนมือถือ (2 คอลัมน์) และ sm:h-[360px] บนจอใหญ่
     <div
-      className="group relative w-full h-[275px] sm:h-[360px] [perspective:1000px]"
+      className="group relative w-full h-[285px] sm:h-[360px] [perspective:1000px]"
       style={{ perspective: "1000px" }}
     >
       {/* กล่องใน (Inner Container): รองรับการหมุน 3D 180 องศา */}
@@ -158,7 +169,16 @@ export default function CourseCard({
            ======================================================== */}
         <article
           onClick={handleFlip}
-          className="absolute inset-0 w-full h-full [backface-visibility:hidden] z-10 flex flex-col bg-white rounded-xl sm:rounded-2xl shadow-xs border border-gray-200/80 overflow-hidden cursor-pointer select-none transition-all duration-300 hover:-translate-y-1 hover:shadow-md hover:border-emerald-200"
+          aria-hidden={isFlipped}
+          className={`absolute inset-0 w-full h-full [backface-visibility:hidden] flex flex-col bg-white rounded-xl sm:rounded-2xl shadow-xs border overflow-hidden cursor-pointer select-none transition-all duration-300 hover:-translate-y-1 hover:shadow-md ${
+            isCompleted
+              ? "border-emerald-200/80 ring-1 ring-emerald-500/10 hover:border-emerald-300"
+              : "border-gray-200/80 hover:border-emerald-200"
+          } ${
+            isFlipped
+              ? "z-0 pointer-events-none"
+              : "z-20 pointer-events-auto"
+          }`}
           style={{
             backfaceVisibility: "hidden",
             WebkitBackfaceVisibility: "hidden",
@@ -191,14 +211,29 @@ export default function CourseCard({
 
             <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-black/15 to-black/10 pointer-events-none" />
 
-            {/* Badge มุมซ้ายบน (ย่อขนาดบนมือถือ) */}
-            <span className="absolute top-1.5 left-1.5 sm:top-2.5 sm:left-2.5 z-10 px-1.5 py-0.5 sm:px-2.5 rounded-full text-[8px] sm:text-[9px] font-bold tracking-wider uppercase bg-slate-900/75 text-white backdrop-blur-xs border border-white/15 truncate max-w-[78%]">
+            {/* Badge มุมซ้ายบน (ย่อขนาดบนมือถือและเว้นระยะให้ป้ายไอคอนมุมขวาบน) */}
+            <span
+              className={`absolute top-1.5 left-1.5 sm:top-2.5 sm:left-2.5 z-10 px-1.5 py-0.5 sm:px-2.5 rounded-full text-[8px] sm:text-[9px] font-bold tracking-wider uppercase bg-slate-900/75 text-white backdrop-blur-xs border border-white/15 truncate ${
+                isCompleted ? "max-w-[66%] sm:max-w-[78%]" : "max-w-[78%]"
+              }`}
+            >
               {c.company === "ABM"
                 ? "ABM · BIOMASS ACADEMY"
                 : c.company === "AAG+"
                   ? "AGE AUTO GALLERY · ACADEMY"
                   : "AGE GROUP · ACADEMY"}
             </span>
+
+            {/* Badge ไอคอนวงกลมมุมขวาบนสำหรับคอร์สที่เรียนจบแล้ว */}
+            {isCompleted && (
+              <span
+                title="เรียนจบแล้ว"
+                aria-label="เรียนจบแล้ว"
+                className="absolute top-2.5 right-2.5 z-10 w-7 h-7 rounded-full bg-emerald-500 text-white flex items-center justify-center shadow-md ring-2 ring-white/90"
+              >
+                <Medal className="w-4 h-4" strokeWidth={2.25} />
+              </span>
+            )}
 
             {/* ซ่อนข้อความ Grow your potential บนมือถือ แสดงเฉพาะจอ sm ขึ้นไป */}
             <span className="hidden sm:block absolute bottom-2.5 left-3 right-11 z-10 text-xs font-medium text-white/95 truncate drop-shadow-xs">
@@ -266,23 +301,36 @@ export default function CourseCard({
                 <div
                   className="flex-1 h-1 sm:h-1.5 bg-gray-100 rounded-full overflow-hidden"
                   role="progressbar"
-                  aria-valuenow={pct}
+                  aria-valuenow={isCompleted ? 100 : isAwaitingQuiz ? 95 : pct}
                   aria-valuemin={0}
                   aria-valuemax={100}
                 >
                   <div
                     className={`h-full rounded-full transition-all duration-500 ${
-                      pct === 100 ? "bg-green-600" : "bg-emerald-600"
+                      isCompleted
+                        ? "bg-green-600"
+                        : isAwaitingQuiz
+                          ? "bg-amber-500"
+                          : "bg-emerald-600"
                     }`}
-                    style={{ width: `${pct}%` }}
+                    style={{
+                      width: `${Math.min(
+                        100,
+                        Math.max(0, isCompleted ? 100 : isAwaitingQuiz ? 95 : pct),
+                      )}%`,
+                    }}
                   />
                 </div>
                 <span
                   className={`text-[10px] sm:text-[11px] font-semibold shrink-0 whitespace-nowrap ${
-                    pct === 100 ? "text-green-600" : "text-gray-500"
+                    isCompleted
+                      ? "text-green-600"
+                      : isAwaitingQuiz
+                        ? "text-amber-600"
+                        : "text-gray-500"
                   }`}
                 >
-                  {pct === 100 ? "จบแล้ว" : `${pct}%`}
+                  {isCompleted ? "จบแล้ว" : isAwaitingQuiz ? "รอสอบ" : `${pct}%`}
                 </span>
               </div>
 
@@ -309,10 +357,30 @@ export default function CourseCard({
                     e.stopPropagation();
                     openCourse(c);
                   }}
-                  className="flex-1 py-1.5 px-2 text-[11px] sm:text-xs font-semibold rounded-lg bg-emerald-800 hover:bg-emerald-900 text-white whitespace-nowrap flex items-center justify-center gap-1 shadow-2xs transition-all active:scale-[0.98] cursor-pointer"
+                  className={
+                    isCompleted
+                      ? "flex-1 min-w-0 py-1.5 px-2 text-[11px] sm:text-xs font-semibold rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 whitespace-nowrap flex items-center justify-center gap-1 shadow-2xs transition-all active:scale-[0.98] cursor-pointer"
+                      : "flex-1 min-w-0 py-1.5 px-2 text-[11px] sm:text-xs font-semibold rounded-lg bg-emerald-800 hover:bg-emerald-900 text-white whitespace-nowrap flex items-center justify-center gap-1 shadow-2xs transition-all active:scale-[0.98] cursor-pointer"
+                  }
                 >
-                  <Play size={11} className="fill-white shrink-0" />
-                  <span>เข้าเรียน</span>
+                  {isCompleted ? (
+                    <>
+                      <RotateCcw size={11} className="shrink-0" />
+                      <span className="truncate">ทบทวนบทเรียน</span>
+                    </>
+                  ) : isAwaitingQuiz ? (
+                    <>
+                      <ClipboardCheck size={11} className="shrink-0" />
+                      <span className="truncate">ทำแบบทดสอบ</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play size={11} className="fill-white shrink-0" />
+                      <span className="truncate">
+                        {pct > 0 ? "เรียนต่อ" : "เข้าเรียน"}
+                      </span>
+                    </>
+                  )}
                 </button>
               </div>
             </div>
@@ -320,10 +388,20 @@ export default function CourseCard({
         </article>
 
         {/* ========================================================
-            5. ด้านหลังการ์ด (Back Face - แสดง Playlist / Lessons)
+            5. ด้านหลังการ์ด (Back Face - แสดง Playlist / Lessons ทั้งหมดพร้อม Inner Scroll)
            ======================================================== */}
         <article
-          className="absolute inset-0 w-full h-full [backface-visibility:hidden] [transform:rotateY(180deg)] bg-white z-0 rounded-xl sm:rounded-2xl shadow-xl border border-gray-100 p-2.5 sm:p-4 flex flex-col justify-between overflow-hidden"
+          aria-hidden={!isFlipped}
+          onClick={(e) => e.stopPropagation()}
+          className={`absolute inset-0 w-full h-full [backface-visibility:hidden] [transform:rotateY(180deg)] bg-white rounded-xl sm:rounded-2xl shadow-xl border p-2.5 sm:p-4 flex flex-col h-full overflow-hidden ${
+            isCompleted
+              ? "border-emerald-200/80 ring-1 ring-emerald-500/10"
+              : "border-gray-100"
+          } ${
+            isFlipped
+              ? "z-20 pointer-events-auto"
+              : "z-0 pointer-events-none"
+          }`}
           style={{
             backfaceVisibility: "hidden",
             WebkitBackfaceVisibility: "hidden",
@@ -357,8 +435,18 @@ export default function CourseCard({
             </button>
           </div>
 
-          {/* ส่วนเนื้อหา (Video & PDF List / Body - Scrollable) */}
-          <div className="flex-1 overflow-y-auto my-1.5 sm:my-2 pr-0.5 space-y-1.5 sm:space-y-2">
+          {/* ส่วนเนื้อหา (Video & PDF List / Body - Inner Scrollable List บนมือถือและเดสก์ท็อป) */}
+          <div
+            onClick={(e) => e.stopPropagation()}
+            onTouchStart={(e) => e.stopPropagation()}
+            onTouchMove={(e) => e.stopPropagation()}
+            className="flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y space-y-2 pr-1 pb-2 my-1.5 sm:my-2 [&::-webkit-scrollbar]:w-1 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-emerald-200/80 [&::-webkit-scrollbar-track]:bg-transparent"
+            style={{
+              WebkitOverflowScrolling: "touch",
+              touchAction: "pan-y",
+              transform: "translateZ(0)",
+            }}
+          >
             {lessonList.map((lesson, idx) => {
               const isPdf =
                 (lesson as any).type === "pdf" ||
@@ -394,7 +482,7 @@ export default function CourseCard({
                   }}
                   role="button"
                   tabIndex={0}
-                  className="relative p-1.5 sm:p-2.5 bg-white border border-gray-100 rounded-lg sm:rounded-xl transition-all duration-200 hover:-translate-y-0.5 hover:shadow-sm hover:border-green-200 cursor-pointer group text-left select-none"
+                  className="relative p-1.5 sm:p-2.5 bg-white border border-gray-100 rounded-lg sm:rounded-xl transition-all duration-200 hover:-translate-y-0.5 hover:shadow-sm hover:border-green-200 cursor-pointer group text-left touch-pan-y"
                 >
                   <div className="flex items-start gap-1.5 sm:gap-2.5">
                     {/* ไอคอน: หากเป็น PDF แสดงไอคอนเอกสาร FileText ในกรอบสีแดงอ่อน/ส้มอ่อน หากเป็นวิดีโอแสดงไอคอน Play */}
@@ -483,10 +571,30 @@ export default function CourseCard({
                 e.stopPropagation();
                 openCourse(c);
               }}
-              className="flex-1 py-1 sm:py-1.5 px-2 sm:px-3 rounded-lg bg-emerald-800 hover:bg-emerald-900 text-white text-[10px] sm:text-xs font-bold flex items-center justify-center gap-1 whitespace-nowrap shadow-xs transition-all active:scale-[0.98] cursor-pointer"
+              className={
+                isCompleted
+                  ? "flex-1 py-1 sm:py-1.5 px-2 sm:px-3 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[10px] sm:text-xs font-bold flex items-center justify-center gap-1 whitespace-nowrap shadow-2xs transition-all active:scale-[0.98] cursor-pointer"
+                  : "flex-1 py-1 sm:py-1.5 px-2 sm:px-3 rounded-lg bg-emerald-800 hover:bg-emerald-900 text-white text-[10px] sm:text-xs font-bold flex items-center justify-center gap-1 whitespace-nowrap shadow-xs transition-all active:scale-[0.98] cursor-pointer"
+              }
             >
-              <Play size={10} className="fill-white shrink-0" />
-              <span className="truncate">เริ่มเรียน</span>
+              {isCompleted ? (
+                <>
+                  <RotateCcw size={10} className="shrink-0" />
+                  <span className="truncate">ทบทวนบทเรียน</span>
+                </>
+              ) : isAwaitingQuiz ? (
+                <>
+                  <ClipboardCheck size={10} className="shrink-0" />
+                  <span className="truncate">ทำแบบทดสอบ</span>
+                </>
+              ) : (
+                <>
+                  <Play size={10} className="fill-white shrink-0" />
+                  <span className="truncate">
+                    {pct > 0 ? "เรียนต่อ" : "เริ่มเรียน"}
+                  </span>
+                </>
+              )}
             </button>
           </div>
         </article>

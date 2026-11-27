@@ -21,6 +21,7 @@ import {
   sortCoursesLatestFirst,
 } from "../../lib/types";
 import { useCompany } from "../../lib/company-context";
+import { courseHasQuiz } from "../../lib/course-progress";
 import CourseCard from "../CourseCard";
 
 type StatusFilter = "all" | "not_started" | "in_progress" | "completed";
@@ -35,6 +36,7 @@ export interface CatalogViewProps {
   setCategory: (cat: string) => void;
   dynamicCategories?: string[];
   percent: (c: PublicCourse) => number;
+  isCompleted?: (c: PublicCourse) => boolean;
   openCourse: (c: PublicCourse, lessonIndex?: number) => void;
 }
 
@@ -47,6 +49,7 @@ export default function CatalogView({
   setCategory,
   dynamicCategories,
   percent,
+  isCompleted,
   openCourse,
 }: CatalogViewProps) {
   const { activeCompany, companyInfo } = useCompany();
@@ -93,6 +96,11 @@ export default function CatalogView({
     return sortCoursesLatestFirst(list);
   }, [filtered, activeCompany]);
 
+  const checkCompleted = (course: PublicCourse) =>
+    isCompleted
+      ? isCompleted(course)
+      : !courseHasQuiz(course) && percent(course) >= 100;
+
   // Catalog metrics for inline summary chips
   const metrics = useMemo(() => {
     const total = companyCourses.length;
@@ -100,11 +108,10 @@ export default function CatalogView({
       (sum, c) => sum + (Number(c.duration) || 0),
       0,
     );
-    const completed = companyCourses.filter((c) => percent(c) === 100).length;
-    const inProgress = companyCourses.filter((c) => {
-      const p = percent(c);
-      return p > 0 && p < 100;
-    }).length;
+    const completed = companyCourses.filter((c) => checkCompleted(c)).length;
+    const inProgress = companyCourses.filter(
+      (c) => !checkCompleted(c) && percent(c) > 0,
+    ).length;
     const notStarted = Math.max(0, total - completed - inProgress);
     const completionPct = total > 0 ? Math.round((completed / total) * 100) : 0;
 
@@ -116,7 +123,7 @@ export default function CatalogView({
       notStarted,
       completionPct,
     };
-  }, [companyCourses, percent]);
+  }, [companyCourses, percent, isCompleted]);
 
   // รวมรายชื่อหมวดหมู่แบบ Dynamic จาก GET /api/categories และหมวดหมู่ที่มีอยู่ในคอร์สจริง พร้อมตัวเลขจำนวนคอร์ส
   const categoryItems = useMemo(() => {
@@ -147,9 +154,10 @@ export default function CatalogView({
   const displayCourses = useMemo(() => {
     const byStatus = companyFiltered.filter((course) => {
       const p = percent(course);
-      if (statusFilter === "not_started") return p === 0;
-      if (statusFilter === "in_progress") return p > 0 && p < 100;
-      if (statusFilter === "completed") return p === 100;
+      const done = checkCompleted(course);
+      if (statusFilter === "not_started") return !done && p === 0;
+      if (statusFilter === "in_progress") return !done && p > 0;
+      if (statusFilter === "completed") return done;
       return true;
     });
 
@@ -159,10 +167,14 @@ export default function CatalogView({
       );
     }
     if (sortBy === "progress_desc") {
-      return [...byStatus].sort((a, b) => percent(b) - percent(a));
+      return [...byStatus].sort((a, b) => {
+        const doneDiff = Number(checkCompleted(b)) - Number(checkCompleted(a));
+        if (doneDiff !== 0) return doneDiff;
+        return percent(b) - percent(a);
+      });
     }
     return byStatus;
-  }, [companyFiltered, percent, statusFilter, sortBy]);
+  }, [companyFiltered, percent, statusFilter, sortBy, isCompleted]);
 
   const hasActiveFilters =
     category !== "ทั้งหมด" ||
@@ -322,6 +334,7 @@ export default function CatalogView({
               key={c.id}
               course={c}
               percent={percent}
+              isCompleted={checkCompleted(c)}
               openCourse={openCourse}
               priority={index <= 2}
               isFlipped={flippedCardId === c.id}

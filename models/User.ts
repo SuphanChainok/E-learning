@@ -15,8 +15,9 @@ export interface IUser extends Document {
   role: string;
   company?: string;
   companyId?: string;
-  allowedCompanies?: string[];
+  allowedCompanies: string[];
   assignedCourses?: string[];
+  permissions: string[];
   azureId?: string;
   displayName?: string;
   userPrincipalName?: string;
@@ -48,8 +49,12 @@ const UserSchema = new Schema<IUser>(
     role: { type: String, default: "employee" },
     company: { type: String, trim: true },
     companyId: { type: String, trim: true },
-    allowedCompanies: [{ type: String }],
+    allowedCompanies: { type: [String], default: [] },
     assignedCourses: [{ type: String }],
+    permissions: {
+      type: [String],
+      default: ["dashboard", "catalog", "my_learning", "certificates"],
+    },
     azureId: { type: String, sparse: true },
     displayName: { type: String },
     userPrincipalName: { type: String, lowercase: true, trim: true },

@@ -2,12 +2,27 @@ import {
   type User,
   type Role,
   type Company,
+  type Course,
+  type CourseData,
+  COURSE_CATEGORIES,
   normalizeRole,
   normalizeCompanyCode,
+  getRoleLabel,
   canManageCourses,
   isAdminRole,
   resolveCourseCompany,
 } from "../../../lib/types.ts";
+import {
+  createNotification,
+  notifyCourseAudience,
+} from "../../../lib/notifications.ts";
+import {
+  getEffectivePermissions,
+  hasAnyAdminPermission,
+  hasPermission,
+  isCompanyAllowedForUser,
+  resolveEffectiveAllowedCompanies,
+} from "../../../lib/permissions.ts";
 import { NextResponse, type NextRequest } from "next/server";
 import { randomUUID } from "node:crypto";
 import { writeFile, mkdir } from "node:fs/promises";
@@ -133,6 +148,183 @@ function isAllowedOrigin(req: NextRequest, originHeader: string | null): boolean
   }
 }
 
+function isCourseTargetMatch(
+  targetRole: string | undefined,
+  userRole: Role,
+): boolean {
+  const normUser = normalizeRole(userRole);
+  if (!targetRole || targetRole === "all") return true;
+  if (targetRole === "learner" || targetRole === "employee")
+    return normUser === "employee";
+  return targetRole === normUser;
+}
+
+function resolveEffectiveCompanyForUser(user: User, companyQuery: string): string {
+  const userCompany = normalizeCompanyCode(user.companyId || user.company || "");
+  if (isAdminRole(user.role)) {
+    return companyQuery || userCompany || "AGE";
+  }
+  const effectiveAllowed = resolveEffectiveAllowedCompanies(user);
+  if (effectiveAllowed === null) {
+    return companyQuery || userCompany || "AGE";
+  }
+  if (effectiveAllowed.length === 0) {
+    return "";
+  }
+  const allowedSet = new Set(effectiveAllowed);
+  return companyQuery && allowedSet.has(companyQuery)
+    ? companyQuery
+    : effectiveAllowed[0] || "";
+}
+
+function filterVisibleCoursesForUser(
+  all: Course[],
+  user: User,
+  companyQuery: string,
+): Course[] {
+  const isSuperAdmin = isAdminRole(user.role);
+  const isManager = user.role === "manager";
+
+  if (!isSuperAdmin) {
+    const effectiveAllowed = resolveEffectiveAllowedCompanies(user);
+    if (effectiveAllowed !== null && effectiveAllowed.length === 0) {
+      return [];
+    }
+  }
+
+  let visible =
+    isSuperAdmin || isManager
+      ? all
+      : all.filter((c) => {
+          const roleMatch = isCourseTargetMatch(c.targetRole, user.role);
+          const assignedMatch =
+            !user.assignedCourses ||
+            user.assignedCourses.includes("all") ||
+            user.assignedCourses.includes(c.id);
+          return roleMatch && assignedMatch;
+        });
+
+  if (isSuperAdmin) {
+    if (companyQuery) {
+      visible = visible.filter((c) => {
+        const cCompany = normalizeCompanyCode(
+          c.company || c.companyCode || c.companyId || resolveCourseCompany(c),
+        );
+        return cCompany === companyQuery || cCompany === "ALL";
+      });
+    }
+  } else {
+    const effectiveCompany = resolveEffectiveCompanyForUser(user, companyQuery);
+    if (!effectiveCompany) {
+      return [];
+    }
+    visible = visible.filter((c) => {
+      const cCompany = normalizeCompanyCode(
+        c.company || c.companyCode || c.companyId || resolveCourseCompany(c),
+      );
+      return cCompany === effectiveCompany || cCompany === "ALL";
+    });
+  }
+
+  return visible;
+}
+
+async function loadBootstrapCategoryNames(
+  companyCode: string,
+  visibleCourses: Course[],
+): Promise<string[]> {
+  const seen = new Map<string, string>();
+  const addName = (raw?: string) => {
+    const name = String(raw || "").trim();
+    if (!name || name === "ทั้งหมด") return;
+    const key = name.replace(/\s+/g, " ").toLocaleLowerCase();
+    if (!seen.has(key)) seen.set(key, name);
+  };
+
+  for (const def of COURSE_CATEGORIES.slice(1)) addName(def);
+
+  if (!demo) {
+    try {
+      const db = await database();
+      const docs = await db
+        .collection("categories")
+        .find({}, { projection: { _id: 0, name: 1, companyCode: 1 } })
+        .sort({ createdAt: 1 })
+        .toArray();
+      for (const d of docs as any[]) {
+        const itemComp = normalizeCompanyCode(d.companyCode || "ALL") || "ALL";
+        if (companyCode && itemComp !== "ALL" && itemComp !== companyCode) continue;
+        addName(d.name);
+      }
+    } catch {
+      // non-fatal
+    }
+  }
+
+  const globalsCat = globalThis as unknown as {
+    aagCategories?: Array<{ name: string; companyCode?: string }>;
+  };
+  for (const item of globalsCat.aagCategories || []) {
+    const itemComp = normalizeCompanyCode(item.companyCode || "ALL") || "ALL";
+    if (companyCode && itemComp !== "ALL" && itemComp !== companyCode) continue;
+    addName(item.name);
+  }
+
+  for (const c of visibleCourses) addName(c.category);
+
+  return Array.from(seen.values());
+}
+
+/**
+ * ตรวจหา lessonId ที่ถูกเพิ่มใหม่หรือถูกแก้ไข เพื่อแนบไปกับลิงก์แจ้งเตือนให้เปิดเข้าบทเรียนนั้นทันที
+ */
+function resolveUpdatedLessonId(
+  existingCourse: Course | null | undefined,
+  nextData: CourseData,
+  rawBody?: Record<string, unknown>,
+): string | undefined {
+  const explicitLessonId = String(
+    rawBody?.lessonId || rawBody?.updatedLessonId || "",
+  ).trim();
+  if (
+    explicitLessonId &&
+    nextData.lessons.some((l) => l.id === explicitLessonId)
+  ) {
+    return explicitLessonId;
+  }
+
+  if (!existingCourse || !Array.isArray(existingCourse.lessons)) {
+    return nextData.lessons[0]?.id;
+  }
+
+  const prevById = new Map(existingCourse.lessons.map((l) => [l.id, l]));
+
+  // 1. หากมีบทเรียนที่ถูกเพิ่มเข้ามาใหม่ ให้ชี้ไปที่บทเรียนใหม่บทแรกทันที
+  const addedLesson = nextData.lessons.find((l) => !prevById.has(l.id));
+  if (addedLesson?.id) {
+    return addedLesson.id;
+  }
+
+  // 2. หากเป็นการแก้ไขเนื้อหา/วิดีโอ/PDF ของบทเรียนเดิม ให้ชี้ไปที่บทเรียนที่มีการเปลี่ยนแปลง
+  const modifiedLesson = nextData.lessons.find((l) => {
+    const prev = prevById.get(l.id);
+    if (!prev) return true;
+    return (
+      prev.title !== l.title ||
+      prev.content !== l.content ||
+      (prev.videoUrl || "") !== (l.videoUrl || "") ||
+      (prev.pdfUrl || "") !== (l.pdfUrl || "") ||
+      (prev.attachmentUrl || "") !== (l.attachmentUrl || "") ||
+      prev.minutes !== l.minutes
+    );
+  });
+  if (modifiedLesson?.id) {
+    return modifiedLesson.id;
+  }
+
+  return nextData.lessons[0]?.id;
+}
+
 async function handle(
   req: NextRequest,
   { params }: { params: Promise<{ path: string[] }> },
@@ -169,6 +361,7 @@ async function handle(
       company: u.company,
       allowedCompanies: u.allowedCompanies,
       assignedCourses: u.assignedCourses,
+      permissions: getEffectivePermissions(u),
     });
     if (route === "auth/session" && method === "GET") {
       if (!uid) {
@@ -193,12 +386,46 @@ async function handle(
         });
       }
       const refreshedToken = signSession(user.id, normalizeRole(user.role));
+      const wantBootstrap = req.nextUrl.searchParams.get("bootstrap") === "1";
+
+      let bootstrapPayload: Record<string, unknown> = {};
+      if (wantBootstrap) {
+        const companyQuery = normalizeCompanyCode(
+          req.nextUrl.searchParams.get("company"),
+        );
+        const effectiveCompany = resolveEffectiveCompanyForUser(user, companyQuery);
+        try {
+          const [all, userProgress] = await Promise.all([
+            allCourses(),
+            getProgress(user.id),
+          ]);
+          const visibleCourses = filterVisibleCoursesForUser(
+            all,
+            user,
+            effectiveCompany,
+          );
+          const categoryNames = await loadBootstrapCategoryNames(
+            effectiveCompany,
+            visibleCourses,
+          );
+          bootstrapPayload = {
+            courses: visibleCourses.map(publicCourse),
+            progress: userProgress,
+            categories: categoryNames,
+            activeCompany: effectiveCompany,
+          };
+        } catch (bootstrapErr) {
+          console.warn("Session bootstrap partial fallback:", bootstrapErr);
+        }
+      }
+
       const sessionRes = json({
         user: safeUser(user),
         token: refreshedToken,
         demo,
         fallback: fallbackMode,
         dbError: dbLastError || null,
+        ...bootstrapPayload,
       });
       sessionRes.cookies.set("aag_session", refreshedToken, {
         httpOnly: true,
@@ -485,76 +712,16 @@ async function handle(
       return r;
     }
     if (!user) return json({ error: "กรุณาเข้าสู่ระบบ" }, 401);
-    const isCourseTargetMatch = (
-      targetRole: string | undefined,
-      userRole: Role,
-    ) => {
-      const normUser = normalizeRole(userRole);
-      if (!targetRole || targetRole === "all") return true;
-      if (targetRole === "learner" || targetRole === "employee")
-        return normUser === "employee";
-      return targetRole === normUser;
-    };
     if (route === "courses" && method === "GET") {
       const companyQuery = normalizeCompanyCode(
         req.nextUrl.searchParams.get("company"),
       );
-      const userCompany = normalizeCompanyCode(
-        user.companyId || user.company || "",
-      );
-      const isSuperAdmin = isAdminRole(user.role);
-      const isManager = user.role === "manager";
-
       const all = await allCourses();
-      let visible = isSuperAdmin || isManager
-        ? all
-        : all.filter((c) => {
-            const roleMatch = isCourseTargetMatch(c.targetRole, user.role);
-            const assignedMatch =
-              !user.assignedCourses ||
-              user.assignedCourses.includes("all") ||
-              user.assignedCourses.includes(c.id);
-            return roleMatch && assignedMatch;
-          });
-
-      if (isSuperAdmin) {
-        // Super Admin can view all or filter by requested companyQuery
-        if (companyQuery) {
-          visible = visible.filter((c) => {
-            const cCompany = normalizeCompanyCode(
-              c.company || c.companyCode || c.companyId || resolveCourseCompany(c),
-            );
-            return cCompany === companyQuery || cCompany === "ALL";
-          });
-        }
-      } else {
-        // Employee & Manager: filter strictly by user's allowed company (or requested companyQuery if allowed)
-        const allowedSet = new Set(
-          [
-            userCompany,
-            ...(user.allowedCompanies ?? []).map((x) => normalizeCompanyCode(x)),
-          ].filter(Boolean),
-        );
-        const effectiveCompany =
-          companyQuery && allowedSet.has(companyQuery)
-            ? companyQuery
-            : userCompany || "AGE";
-        visible = visible.filter((c) => {
-          const cCompany = normalizeCompanyCode(
-            c.company || c.companyCode || c.companyId || resolveCourseCompany(c),
-          );
-          return (
-            cCompany === effectiveCompany ||
-            cCompany === "ALL" ||
-            !cCompany
-          );
-        });
-      }
-
+      const visible = filterVisibleCoursesForUser(all, user, companyQuery);
       return json({ courses: visible.map(publicCourse) });
     }
     if (route === "courses" && ["POST", "PUT"].includes(method)) {
-      if (!canManageCourses(user.role))
+      if (!hasPermission(user, "manage_courses"))
         return json({ error: "ไม่มีสิทธิ์ในการสร้างหลักสูตร" }, 403);
       const b = await req.json();
       let data;
@@ -588,11 +755,14 @@ async function handle(
       }
 
       const id = method === "POST" ? randomUUID() : String(b.id || "");
+      let existingCourse: Course | undefined;
       if (method === "PUT") {
-        const existing = await courseById(id);
-        if (!existing) return json({ error: "ไม่พบคอร์ส" }, 404);
+        existingCourse = await courseById(id);
+        if (!existingCourse) return json({ error: "ไม่พบคอร์ส" }, 404);
         const existingComp = normalizeCompanyCode(
-          existing.company || existing.companyId || resolveCourseCompany(existing),
+          existingCourse.company ||
+            existingCourse.companyId ||
+            resolveCourseCompany(existingCourse),
         );
         if (!isSuperAdmin && userComp !== existingComp) {
           return json(
@@ -600,13 +770,23 @@ async function handle(
             403,
           );
         }
-        data.createdAt = existing.createdAt || data.createdAt || new Date().toISOString();
+        data.createdAt =
+          existingCourse.createdAt || data.createdAt || new Date().toISOString();
         data.updatedAt = new Date().toISOString();
       } else {
         data.createdAt = data.createdAt || new Date().toISOString();
         data.updatedAt = new Date().toISOString();
       }
+      const targetLessonId = resolveUpdatedLessonId(existingCourse, data, b);
       await mutateCourse(id, data);
+      await notifyCourseAudience({
+        courseId: id,
+        courseTitle: data.title,
+        company: String(data.company || data.companyCode || "AGE"),
+        actorUserId: user.id,
+        isNewCourse: method === "POST",
+        lessonId: targetLessonId,
+      });
       return json({ ok: true, id, company: data.company, companyId: data.companyId });
     }
     if (route === "progress" && method === "GET")
@@ -674,11 +854,7 @@ async function handle(
         user.assignedCourses.includes("all") ||
         user.assignedCourses.includes(c.id);
       const courseCompany = resolveCourseCompany(c);
-      const companyMatch =
-        isAdminRole(user.role) ||
-        !user.company ||
-        user.company === courseCompany ||
-        (user.allowedCompanies && user.allowedCompanies.includes(courseCompany));
+      const companyMatch = isCompanyAllowedForUser(user, courseCompany);
 
       if (!canManageCourses(user.role) && (!roleMatch || !assignedMatch || !companyMatch))
         return json({ error: "ไม่มีสิทธิ์เข้าถึงคอร์สนี้" }, 403);
@@ -768,7 +944,7 @@ async function handle(
       (route === "upload" || route === "admin/upload-pdf") &&
       method === "POST"
     ) {
-      if (!canManageCourses(user.role))
+      if (!hasPermission(user, "manage_courses"))
         return json(
           { error: "เฉพาะผู้ดูแลระบบหรือผู้จัดการเรียนเท่านั้น" },
           403,
@@ -816,11 +992,7 @@ async function handle(
         user.assignedCourses.includes("all") ||
         user.assignedCourses.includes(c.id);
       const quizCourseCompany = resolveCourseCompany(c);
-      const quizCompanyMatch =
-        isAdminRole(user.role) ||
-        !user.company ||
-        user.company === quizCourseCompany ||
-        (user.allowedCompanies && user.allowedCompanies.includes(quizCourseCompany));
+      const quizCompanyMatch = isCompanyAllowedForUser(user, quizCourseCompany);
 
       if (!canManageCourses(user.role) && (!quizRoleMatch || !quizAssignedMatch || !quizCompanyMatch))
         return json({ error: "ไม่มีสิทธิ์เข้าถึงคอร์สนี้" }, 403);
@@ -866,16 +1038,31 @@ async function handle(
       return json({ passed, score, total, percent, passThreshold });
     }
     if (route.startsWith("admin/")) {
-      if (!canManageCourses(user.role))
+      const isCourseAdminRoute =
+        route === "admin/courses" ||
+        route === "admin/upload" ||
+        route === "admin/upload-image" ||
+        path[1] === "courses";
+      if (isCourseAdminRoute) {
+        if (!hasPermission(user, "manage_courses") && !hasPermission(user, "manage_users")) {
+          return json(
+            {
+              error:
+                route === "admin/courses"
+                  ? "ไม่มีสิทธิ์ในการสร้างหลักสูตร"
+                  : "เฉพาะผู้ดูแลระบบหรือผู้จัดการเรียนเท่านั้น",
+            },
+            403,
+          );
+        }
+      } else if (!hasAnyAdminPermission(user)) {
         return json(
           {
-            error:
-              route === "admin/courses"
-                ? "ไม่มีสิทธิ์ในการสร้างหลักสูตร"
-                : "เฉพาะผู้ดูแลระบบหรือผู้จัดการเรียนเท่านั้น",
+            error: "เฉพาะผู้ดูแลระบบหรือผู้จัดการเรียนเท่านั้น",
           },
           403,
         );
+      }
       if (route === "admin/upload" && method === "POST") {
         const formData = await req.formData();
         const file = formData.get("video");
@@ -1022,13 +1209,30 @@ async function handle(
         if (!targetUserId)
           return json({ error: "ไม่พบรหัสผู้ใช้" }, 400);
         if ("role" in b) {
-          if (!isAdminRole(user.role))
+          if (
+            !isAdminRole(user.role) &&
+            !hasPermission(user, "manage_permissions")
+          )
             return json({ error: "เฉพาะผู้ดูแลระบบเท่านั้นที่เปลี่ยนบทบาทได้" }, 403);
           const targetRole: Role = normalizeRole(String(b.role || "employee"));
           await updateUserRole(targetUserId, targetRole);
+          await createNotification({
+            userId: targetUserId,
+            title: "อัปเดตสิทธิ์การใช้งาน",
+            message: `ผู้ดูแลระบบได้ปรับบทบาทของคุณเป็น ${getRoleLabel(targetRole)}`,
+            type: "permission",
+            link: "/",
+          });
         }
         if ("assignedCourses" in b && Array.isArray(b.assignedCourses)) {
           await updateUserCourses(targetUserId, b.assignedCourses.map(String));
+          await createNotification({
+            userId: targetUserId,
+            title: "อัปเดตสิทธิ์เข้าเรียนคอร์ส",
+            message: "ผู้ดูแลระบบได้อัปเดตสิทธิ์การเข้าเรียนคอร์สของคุณ",
+            type: "permission",
+            link: "/?view=catalog",
+          });
         }
         return json({ ok: true });
       }
@@ -1062,6 +1266,9 @@ async function handle(
         return json({ courses: all });
       }
       if (route === "admin/courses" && ["POST", "PUT"].includes(method)) {
+        if (!hasPermission(user, "manage_courses")) {
+          return json({ error: "ไม่มีสิทธิ์ในการสร้างหรือแก้ไขหลักสูตร" }, 403);
+        }
         const b = await req.json();
         let data;
         try {
@@ -1095,11 +1302,14 @@ async function handle(
         }
 
         const id = method === "POST" ? randomUUID() : String(b.id || "");
+        let existingCourse: Course | undefined;
         if (method === "PUT") {
-          const existing = await courseById(id);
-          if (!existing) return json({ error: "ไม่พบคอร์ส" }, 404);
+          existingCourse = await courseById(id);
+          if (!existingCourse) return json({ error: "ไม่พบคอร์ส" }, 404);
           const existingComp = normalizeCompanyCode(
-            existing.company || existing.companyId || resolveCourseCompany(existing),
+            existingCourse.company ||
+              existingCourse.companyId ||
+              resolveCourseCompany(existingCourse),
           );
           if (!isSuperAdmin && userComp && userComp !== existingComp) {
             return json(
@@ -1107,16 +1317,29 @@ async function handle(
               403,
             );
           }
-          data.createdAt = existing.createdAt || data.createdAt || new Date().toISOString();
+          data.createdAt =
+            existingCourse.createdAt || data.createdAt || new Date().toISOString();
           data.updatedAt = new Date().toISOString();
         } else {
           data.createdAt = data.createdAt || new Date().toISOString();
           data.updatedAt = new Date().toISOString();
         }
+        const targetLessonId = resolveUpdatedLessonId(existingCourse, data, b);
         await mutateCourse(id, data);
+        await notifyCourseAudience({
+          courseId: id,
+          courseTitle: data.title,
+          company: String(data.company || data.companyCode || "AGE"),
+          actorUserId: user.id,
+          isNewCourse: method === "POST",
+          lessonId: targetLessonId,
+        });
         return json({ ok: true, id, company: data.company, companyId: data.companyId });
       }
       if (path[1] === "courses" && path[2] && method === "DELETE") {
+        if (!hasPermission(user, "manage_courses")) {
+          return json({ error: "ไม่มีสิทธิ์ในการลบหลักสูตร" }, 403);
+        }
         const existing = await courseById(path[2]);
         if (!existing) return json({ error: "ไม่พบคอร์ส" }, 404);
         const userComp = normalizeCompanyCode(user.companyId || user.company || "");

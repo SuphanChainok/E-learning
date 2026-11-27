@@ -1,4 +1,3 @@
-@import url("https://fonts.googleapis.com/css2?family=Kanit:ital,wght@0,300;0,400;0,500;0,600;0,700;0,800;1,400&family=Manrope:wght@400;500;600;700;800&display=swap");
 /* Tailwind: theme + utilities only (no preflight) so existing hand-written CSS is unaffected */
 @import "tailwindcss/theme.css";
 @import "tailwindcss/utilities.css";
@@ -205,8 +204,7 @@ small {
   border-right: 1px solid var(--line);
   box-shadow: 4px 0 24px rgba(15, 23, 42, 0.03);
   padding: 28px 14px 0;
-  z-index: 60;
-  display: flex;
+  z-index: 40;
   flex-direction: column;
   box-sizing: border-box;
   overflow-x: hidden;
@@ -4796,13 +4794,7 @@ legend {
   margin-top: 25px;
 }
 
-.mobile-menu {
-  display: none;
-}
-
-.scrim {
-  display: none;
-}
+/* Mobile menu button visibility controlled via Tailwind (flex lg:hidden) */
 
 @media (min-width: 1600px) {
   .hero-art {
@@ -4827,13 +4819,13 @@ legend {
 }
 
 @media (max-width: 1200px) {
-  .sidebar {
+  .sidebar:not(.collapsed) {
     width: 256px;
     padding-left: 14px;
     padding-right: 14px;
   }
 
-  .main-area {
+  .main-area:not(.collapsed) {
     margin-left: 256px;
   }
 
@@ -4971,43 +4963,26 @@ legend {
   }
 }
 
-@media (max-width: 760px) {
-  .sidebar {
-    transform: translateX(-100%);
-    transition: transform 0.2s;
-    width: 248px;
-  }
-
-  .sidebar.collapsed {
-    width: 248px;
-    padding: 32px 20px 0;
-  }
-
-  .sidebar.opened {
-    transform: translateX(0);
-  }
-
-  .scrim {
-    display: block;
-    position: fixed;
-    inset: 0;
-    background: #123a2577;
-    z-index: 55;
-  }
+@media (max-width: 1023px) {
 
   .main-area,
-  .main-area.collapsed {
-    margin-left: 0;
-  }
-
-  .mobile-menu {
-    display: flex;
+  .main-area.collapsed,
+  .workspace,
+  .workspace.collapsed {
+    margin-left: 0 !important;
   }
 
   .topbar,
   .topbar.collapsed {
-    left: 0;
-    width: 100%;
+    left: 0 !important;
+    width: 100% !important;
+  }
+}
+
+@media (max-width: 760px) {
+
+  .topbar,
+  .topbar.collapsed {
     height: 65px;
     padding: 0 16px;
     gap: 12px;
@@ -7027,4 +7002,28 @@ div:has(> .course-access-modal) {
 
 .rotate-y-180 {
   transform: rotateY(180deg);
+}
+
+/* ========================================================
+   Prevent iOS Safari Auto-Zoom on Input/Textarea/Select Focus
+   ======================================================== */
+@media screen and (max-width: 768px) {
+
+  input,
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
+}
+
+/* ========================================================
+   Prevent iOS Safari Auto-Zoom on Input/Textarea/Select Focus
+   ======================================================== */
+@media screen and (max-width: 768px) {
+
+  input,
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
 }

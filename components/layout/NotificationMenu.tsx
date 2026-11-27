@@ -7,241 +7,385 @@ import {
   Bell,
   CheckCheck,
   BookOpen,
-  Award,
+  ShieldCheck,
+  FileEdit,
   Sparkles,
   X,
   ArrowRight,
   ChevronRight,
+  Loader2,
 } from "lucide-react";
-import type { View } from "../../lib/types";
-
-export interface NotificationItem {
-  id: string;
-  title: string;
-  message: string;
-  time: string;
-  isRead: boolean;
-  type: "course" | "quiz" | "system";
-  href?: string;
-  targetView?: View;
-}
+import {
+  normalizeCompanyCode,
+  type Company,
+  type NotificationRecord,
+  type NotificationType,
+  type View,
+} from "../../lib/types";
+import { useCompany } from "../../lib/company-context";
 
 export interface NotificationMenuProps {
   navigate?: (v: View) => void;
 }
 
-const STORAGE_KEY = "read_notification_ids";
+const POLL_INTERVAL_MS = 18_000;
+const VALID_VIEWS = new Set<View>([
+  "dashboard",
+  "catalog",
+  "my",
+  "certificates",
+  "admin",
+  "profile",
+]);
 
-const INITIAL_NOTIFICATIONS: NotificationItem[] = [
-  {
-    id: "notif-1",
-    title: "เพิ่มคอร์สเรียนใหม่แล้ว",
-    message:
-      "หลักสูตร 'ความปลอดภัยและชีวอนามัยในการทำงาน' พร้อมให้คุณเริ่มศึกษาแล้ว",
-    time: "10 นาทีที่แล้ว",
-    isRead: false,
-    type: "course",
-    targetView: "catalog",
-  },
-  {
-    id: "notif-2",
-    title: "คุณผ่านการทดสอบหลักสูตร",
-    message:
-      "ยินดีด้วย! คุณทำคะแนนแบบทดสอบผ่าน 100% และได้รับใบประกาศนียบัตร",
-    time: "2 ชั่วโมงที่แล้ว",
-    isRead: false,
-    type: "quiz",
-    targetView: "certificates",
-  },
-  {
-    id: "notif-3",
-    title: "ยินดีต้อนรับสู่ระบบ AGE Group Learning",
-    message:
-      "เริ่มต้นสำรวจคลังบทเรียนและสะสมชั่วโมงการเรียนรู้ตามสายงานของคุณได้ทันที",
-    time: "เมื่อวานนี้",
-    isRead: true,
-    type: "system",
-    targetView: "dashboard",
-  },
-];
-
-function getStoredReadIds(): string[] {
-  if (typeof window === "undefined") return [];
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.map(String) : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveStoredReadIds(newIds: string[]): string[] {
-  if (typeof window === "undefined") return newIds;
-  try {
-    const existing = getStoredReadIds();
-    const merged = Array.from(new Set([...existing, ...newIds]));
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
-    return merged;
-  } catch {
-    return newIds;
-  }
-}
-
-async function syncReadIdsWithApi(ids: string[]) {
-  if (!ids.length || typeof window === "undefined") return;
-  try {
+function getAuthHeaders(): HeadersInit {
+  const headers: Record<string, string> = {};
+  if (typeof window !== "undefined") {
     const token = window.localStorage.getItem("aag_auth_token") || "";
-    await fetch("/api/notifications/read", {
-      method: "PATCH",
-      headers: {
-        "Content-Type": "application/json",
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      body: JSON.stringify({ ids }),
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+  }
+  return headers;
+}
+
+function formatRelativeThaiTime(isoDate: string): string {
+  const ts = new Date(isoDate).getTime();
+  if (!Number.isFinite(ts)) return "";
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return "เมื่อสักครู่";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin} นาทีที่แล้ว`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr} ชั่วโมงที่แล้ว`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay === 1) return "เมื่อวานนี้";
+  if (diffDay < 7) return `${diffDay} วันที่แล้ว`;
+  try {
+    return new Date(ts).toLocaleDateString("th-TH", {
+      day: "numeric",
+      month: "short",
     });
   } catch {
-    // Fallback to localStorage seamlessly if offline
+    return "";
+  }
+}
+
+function renderNotificationIcon(type: NotificationType) {
+  switch (type) {
+    case "permission":
+      return {
+        boxClass: "bg-amber-500/10 text-amber-600 ring-amber-500/20",
+        icon: <ShieldCheck size={16} className="stroke-[2.2]" />,
+      };
+    case "course":
+      return {
+        boxClass: "bg-emerald-500/10 text-emerald-600 ring-emerald-500/20",
+        icon: <BookOpen size={16} className="stroke-[2.2]" />,
+      };
+    case "content":
+      return {
+        boxClass: "bg-sky-500/10 text-sky-600 ring-sky-500/20",
+        icon: <FileEdit size={16} className="stroke-[2.2]" />,
+      };
+    default:
+      return {
+        boxClass: "bg-slate-500/10 text-slate-600 ring-slate-500/20",
+        icon: <Sparkles size={16} className="stroke-[2.2]" />,
+      };
   }
 }
 
 export default function NotificationMenu({ navigate }: NotificationMenuProps) {
   const router = useRouter();
+  const { activeCompany, setActiveCompany } = useCompany();
   const [isOpen, setIsOpen] = useState(false);
   const [filter, setFilter] = useState<"all" | "unread">("all");
-  const [notifications, setNotifications] = useState<NotificationItem[]>(
-    INITIAL_NOTIFICATIONS,
-  );
-  // สถานะว่าผู้ใช้กดเปิดกระดิ่งดูแล้ว (Seen) เพื่อเคลียร์ Badge สีแดงบนกระดิ่งทันที
-  const [hasSeenBell, setHasSeenBell] = useState(false);
-  const [isHydrated, setIsHydrated] = useState(false);
+  const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [markingAll, setMarkingAll] = useState(false);
+
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const inFlightRef = useRef(false);
+  const mountedRef = useRef(true);
 
-  // โหลดสถานะการอ่านจาก localStorage และซิงก์กับ Backend API เมื่อโหลดหน้าเว็บ
-  useEffect(() => {
-    const localReadIds = getStoredReadIds();
-    if (localReadIds.length > 0) {
-      setNotifications((prev) =>
-        prev.map((item) =>
-          localReadIds.includes(item.id) ? { ...item, isRead: true } : item,
-        ),
-      );
+  const fetchNotifications = useCallback(async (showSpinner = false) => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
+    if (showSpinner && mountedRef.current) {
+      setLoading(true);
     }
-    setIsHydrated(true);
 
-    // ดึงข้อมูลรายการที่อ่านแล้วจาก API หลังบ้าน (ถ้ามี Session)
-    const token =
-      typeof window !== "undefined"
-        ? window.localStorage.getItem("aag_auth_token") || ""
-        : "";
-    fetch("/api/notifications/read", {
-      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-    })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (data?.ok && Array.isArray(data.readIds) && data.readIds.length > 0) {
-          const merged = saveStoredReadIds(data.readIds.map(String));
-          setNotifications((prev) =>
-            prev.map((item) =>
-              merged.includes(item.id) ? { ...item, isRead: true } : item,
-            ),
-          );
-        }
-      })
-      .catch(() => {});
+    try {
+      const res = await fetch("/api/notifications", {
+        method: "GET",
+        credentials: "same-origin",
+        cache: "no-store",
+        headers: getAuthHeaders(),
+      });
+
+      if (!mountedRef.current) return;
+
+      if (res.status === 401 || res.status === 403) {
+        setNotifications([]);
+        setUnreadCount(0);
+        return;
+      }
+
+      if (!res.ok) return;
+
+      const data = await res.json().catch(() => null);
+      if (!mountedRef.current || !data?.ok) return;
+
+      const list: NotificationRecord[] = Array.isArray(data.notifications)
+        ? data.notifications
+        : [];
+      const count =
+        typeof data.unreadCount === "number"
+          ? Math.max(0, data.unreadCount)
+          : list.filter((n) => !n.isRead).length;
+
+      setNotifications(list);
+      setUnreadCount(count);
+    } catch {
+      // เครือข่ายสะดุดชั่วคราว — คงข้อมูลล่าสุดไว้โดยไม่ทำให้ UI พัง
+    } finally {
+      inFlightRef.current = false;
+      if (mountedRef.current) {
+        setLoading(false);
+      }
+    }
   }, []);
 
-  // คำนวณจำนวนแจ้งเตือนที่ยังไม่ได้อ่าน (Unread Count)
-  const unreadCount = notifications.filter((n) => !n.isRead).length;
-  // ตัวเลข Badge สีแดงบนปุ่มกระดิ่ง: เคลียร์ทันทีเมื่อกดเปิดกระดิ่ง (Seen) หรือเมื่ออ่านครบแล้ว
-  const bellBadgeCount = !isHydrated || hasSeenBell ? 0 : unreadCount;
-
-  // รายการแจ้งเตือนที่ผ่านตัวกรอง (ทั้งหมด / ยังไม่อ่าน)
-  const filteredNotifications =
-    filter === "unread"
-      ? notifications.filter((n) => !n.isRead)
-      : notifications;
-
-  // ปิดเมนูและซิงก์รายการที่เปิดเห็นแล้วให้เป็นอ่านแล้วในหน่วยความจำ
-  const closeMenuAndSyncSeen = useCallback(() => {
-    setIsOpen(false);
-    setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
-  }, []);
-
-  // บันทึกสถานะรายการที่อ่านแล้วทั้งหมดลง State + localStorage + API
-  const persistAllAsRead = useCallback(() => {
-    setNotifications((prev) => {
-      const allIds = prev.map((n) => n.id);
-      saveStoredReadIds(allIds);
-      void syncReadIdsWithApi(allIds);
-      return prev.map((n) => ({ ...n, isRead: true }));
-    });
-    setHasSeenBell(true);
-  }, []);
-
-  // จัดการ Click Outside เพื่อปิด Dropdown อัตโนมัติ
+  // โหลดครั้งแรก + Smart Polling ทุก 18 วินาทีเฉพาะตอนแท็บเบราว์เซอร์เปิดอยู่
   useEffect(() => {
+    mountedRef.current = true;
+    void fetchNotifications(true);
+
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void fetchNotifications(false);
+      }
+    }, POLL_INTERVAL_MS);
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        void fetchNotifications(false);
+      }
+    };
+
+    const handleWindowFocus = () => {
+      void fetchNotifications(false);
+    };
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    window.addEventListener("focus", handleWindowFocus);
+
+    return () => {
+      mountedRef.current = false;
+      window.clearInterval(intervalId);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      window.removeEventListener("focus", handleWindowFocus);
+    };
+  }, [fetchNotifications]);
+
+  // ปิด Dropdown เมื่อคลิกนอกกล่องหรือกดปุ่ม Escape
+  useEffect(() => {
+    if (!isOpen) return;
+
     function handleClickOutside(event: MouseEvent) {
       if (
         dropdownRef.current &&
         !dropdownRef.current.contains(event.target as Node)
       ) {
-        if (isOpen) {
-          closeMenuAndSyncSeen();
-        }
+        setIsOpen(false);
       }
     }
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setIsOpen(false);
+      }
+    }
+
     document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, [isOpen, closeMenuAndSyncSeen]);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handleClickOutside);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [isOpen]);
 
-  // เมื่อกดปุ่มกระดิ่ง (Seen): เปิด/ปิดเมนู และเคลียร์ตัวเลข Badge สีแดงทันทีพร้อมจำสถานะลง localStorage/API
   const handleToggleBell = () => {
-    if (!isOpen) {
-      setIsOpen(true);
-      setHasSeenBell(true);
-      const currentIds = notifications.map((n) => n.id);
-      saveStoredReadIds(currentIds);
-      void syncReadIdsWithApi(currentIds);
-    } else {
-      closeMenuAndSyncSeen();
+    setIsOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        void fetchNotifications(false);
+      }
+      return next;
+    });
+  };
+
+  // ปุ่ม "อ่านทั้งหมด": อัปเดตสถานะบนหน้าจอทันที + บันทึกลง MongoDB ผ่าน PATCH /api/notifications
+  const handleMarkAllAsRead = async () => {
+    if (unreadCount === 0 || markingAll) return;
+
+    setMarkingAll(true);
+    setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+    setUnreadCount(0);
+
+    try {
+      const res = await fetch("/api/notifications", {
+        method: "PATCH",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          ...getAuthHeaders(),
+        },
+        body: JSON.stringify({ markAll: true }),
+      });
+      const data = await res.json().catch(() => null);
+      if (mountedRef.current && data?.ok && typeof data.unreadCount === "number") {
+        setUnreadCount(Math.max(0, data.unreadCount));
+      }
+    } catch {
+      // โหลดซ้ำในรอบ polling ถัดไป
+    } finally {
+      if (mountedRef.current) {
+        setMarkingAll(false);
+      }
     }
   };
 
-  // ปุ่ม "อ่านทั้งหมด": เปลี่ยนทุกรายการเป็น isRead: true ทันที
-  const handleMarkAllAsRead = () => {
-    persistAllAsRead();
-  };
+  // เมื่อคลิกที่รายการแจ้งเตือน: ทำเครื่องหมายว่าอ่านแล้ว + นำทางไปยัง link เป้าหมาย
+  const handleItemClick = (item: NotificationRecord) => {
+    const wasUnread = !item.isRead;
 
-  // เมื่อคลิกที่รายการแจ้งเตือน: อัปเดต isRead: true ทันที บันทึกลง localStorage/API และนำทางไปยังลิงก์ (ถ้ามี)
-  const handleItemClick = (item: NotificationItem) => {
-    saveStoredReadIds([item.id]);
-    void syncReadIdsWithApi([item.id]);
+    if (wasUnread) {
+      setNotifications((prev) =>
+        prev.map((n) => (n.id === item.id ? { ...n, isRead: true } : n)),
+      );
+      setUnreadCount((prev) => Math.max(0, prev - 1));
 
-    setNotifications((prev) =>
-      prev.map((n) => (n.id === item.id ? { ...n, isRead: true } : n)),
-    );
+      void fetch("/api/notifications", {
+        method: "PATCH",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          ...getAuthHeaders(),
+        },
+        body: JSON.stringify({ notificationId: item.id }),
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (
+            mountedRef.current &&
+            data?.ok &&
+            typeof data.unreadCount === "number"
+          ) {
+            setUnreadCount(Math.max(0, data.unreadCount));
+          }
+        })
+        .catch(() => {});
+    }
 
-    if (item.targetView && navigate) {
-      navigate(item.targetView);
-      setIsOpen(false);
-    } else if (item.href) {
-      router.push(item.href);
-      setIsOpen(false);
+    setIsOpen(false);
+
+    const targetLink = String(item.link || "/").trim() || "/";
+    if (typeof window === "undefined") {
+      router.push(targetLink);
+      return;
+    }
+
+    try {
+      const parsed = new URL(targetLink, window.location.origin);
+      const pathCourseMatch = parsed.pathname.match(/^\/courses\/([^/?#]+)/);
+      const courseParam =
+        parsed.searchParams.get("courseId") ||
+        parsed.searchParams.get("course") ||
+        (pathCourseMatch ? decodeURIComponent(pathCourseMatch[1]) : null);
+      const lessonParam =
+        parsed.searchParams.get("lessonId") ||
+        parsed.searchParams.get("lesson");
+      const companyParam = normalizeCompanyCode(
+        parsed.searchParams.get("company"),
+      );
+      const rawViewParam = parsed.searchParams.get("view");
+      const viewParam: View | null =
+        rawViewParam === "classroom"
+          ? "catalog"
+          : (rawViewParam as View | null);
+
+      // สลับ activeCompany ให้ตรงกับบริษัทของคอร์สนั้นโดยอัตโนมัติ เพื่อไม่ให้ขึ้นว่าไม่พบคอร์ส
+      if (companyParam && companyParam !== normalizeCompanyCode(activeCompany)) {
+        setActiveCompany(companyParam as Company);
+      }
+
+      const isHomePath =
+        parsed.pathname === "/" ||
+        parsed.pathname === "" ||
+        Boolean(pathCourseMatch);
+      const isAcademyMountedPath =
+        window.location.pathname === "/" ||
+        window.location.pathname === "/admin" ||
+        window.location.pathname === "/admin/courses" ||
+        window.location.pathname.startsWith("/courses/");
+
+      if (isHomePath && isAcademyMountedPath) {
+        if (courseParam || companyParam) {
+          window.dispatchEvent(
+            new CustomEvent("aag:open-course", {
+              detail: {
+                courseId: courseParam || undefined,
+                lessonId: lessonParam || undefined,
+                company: companyParam || undefined,
+                view:
+                  viewParam && VALID_VIEWS.has(viewParam)
+                    ? viewParam
+                    : "catalog",
+                forceRefresh: true,
+              },
+            }),
+          );
+          if (window.location.pathname !== "/") {
+            router.push(
+              `/${parsed.search || (courseParam ? `?view=classroom&courseId=${encodeURIComponent(courseParam)}` : "")}`,
+            );
+          }
+          return;
+        }
+        if (navigate && window.location.pathname === "/") {
+          const nextView: View =
+            viewParam && VALID_VIEWS.has(viewParam) ? viewParam : "dashboard";
+          navigate(nextView);
+          return;
+        }
+      }
+
+      router.push(parsed.pathname + parsed.search + parsed.hash);
+    } catch {
+      router.push(targetLink);
     }
   };
+
+  const filteredNotifications =
+    filter === "unread"
+      ? notifications.filter((n) => !n.isRead)
+      : notifications;
+
+  const badgeText = unreadCount > 99 ? "99+" : String(unreadCount);
 
   return (
     <div className="relative inline-block" ref={dropdownRef}>
-      {/* 1. ปุ่มกระดิ่ง (Bell Button) พร้อม Badge สีแดง */}
+      {/* 1. ปุ่มกระดิ่ง (Bell Button) พร้อม Badge สีแดงแสดงจำนวนที่ยังไม่อ่านจริง */}
       <button
         type="button"
         onClick={handleToggleBell}
-        className={`flex items-center justify-center w-9 h-9 sm:w-10 sm:h-10 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 hover:text-slate-900 shadow-sm transition-all relative cursor-pointer ${
+        className={`flex items-center justify-center w-9 h-9 sm:w-10 sm:h-10 rounded-xl ring-1 ring-inset bg-white hover:bg-slate-50 text-slate-600 hover:text-slate-900 shadow-xs transition-all relative cursor-pointer ${
           isOpen
-            ? "border-emerald-600 ring-2 ring-emerald-500/20 text-emerald-700 bg-emerald-50/50"
-            : ""
+            ? "ring-emerald-600 text-emerald-700 bg-emerald-50/50"
+            : "ring-slate-200"
         }`}
         title="การแจ้งเตือน (Notifications)"
         aria-label="การแจ้งเตือน"
@@ -256,22 +400,23 @@ export default function NotificationMenu({ navigate }: NotificationMenuProps) {
           }`}
         />
 
-        {/* Badge แจ้งเตือนสีแดง (ซ่อนทันทีที่เปิดดูหรืออ่านครบแล้ว) */}
-        {bellBadgeCount > 0 && (
-          <span className="absolute -top-1 -right-1 bg-red-500 text-white rounded-full text-[10px] min-w-[16px] h-4 px-1 flex items-center justify-center font-bold shadow-xs animate-pulse">
-            {bellBadgeCount}
+        {unreadCount > 0 && (
+          <span
+            data-testid="notification-unread-badge"
+            className="absolute -top-1 -right-1 bg-red-500 text-white rounded-full text-[10px] min-w-[17px] h-[17px] px-1 flex items-center justify-center font-bold shadow-xs ring-2 ring-white"
+          >
+            {badgeText}
           </span>
         )}
       </button>
 
-      {/* 2. ฉากหลังเบลอสีดำจางๆ บนมือถือ (Mobile Backdrop) และกล่อง Dropdown แจ้งเตือน */}
+      {/* 2. Mobile Backdrop และกล่อง Dropdown แจ้งเตือน */}
       {isOpen && (
         <>
-          {/* Mobile Backdrop: ใช้ Portal ไปที่ document.body เพื่อไม่ให้ติดขอบ backdrop-blur ของ Navbar */}
           {typeof document !== "undefined" ? (
             createPortal(
               <div
-                onClick={closeMenuAndSyncSeen}
+                onClick={() => setIsOpen(false)}
                 className="fixed inset-0 bg-black/20 backdrop-blur-[2px] z-40 sm:hidden animate-in fade-in duration-150"
                 aria-hidden="true"
               />,
@@ -279,7 +424,7 @@ export default function NotificationMenu({ navigate }: NotificationMenuProps) {
             )
           ) : (
             <div
-              onClick={closeMenuAndSyncSeen}
+              onClick={() => setIsOpen(false)}
               className="fixed inset-0 bg-black/20 backdrop-blur-[2px] z-40 sm:hidden"
               aria-hidden="true"
             />
@@ -287,10 +432,10 @@ export default function NotificationMenu({ navigate }: NotificationMenuProps) {
 
           {/* ตัวกล่องหลัก (Elevated Premium Container) */}
           <div
-            className="fixed left-1/2 -translate-x-1/2 top-16 w-[92vw] max-w-[360px] sm:absolute sm:left-auto sm:right-0 sm:top-full sm:translate-x-0 sm:w-[390px] sm:mt-2 z-50 bg-white rounded-2xl shadow-[0_20px_50px_rgba(15,23,42,0.12),0_4px_12px_rgba(0,0,0,0.05)] border border-slate-100 ring-1 ring-slate-900/5 overflow-hidden animate-in fade-in zoom-in-95 duration-150"
+            className="fixed left-1/2 -translate-x-1/2 top-16 w-[92vw] max-w-[360px] sm:absolute sm:left-auto sm:right-0 sm:top-full sm:translate-x-0 sm:w-[395px] sm:mt-2 z-50 bg-white rounded-2xl shadow-[0_20px_50px_rgba(15,23,42,0.12),0_4px_12px_rgba(0,0,0,0.05)] border border-slate-100 ring-1 ring-slate-900/5 overflow-hidden animate-in fade-in zoom-in-95 duration-150"
             role="menu"
           >
-            {/* 1. ส่วนหัวแถวบน (Executive Header) */}
+            {/* 1. ส่วนหัวแถวบน */}
             <div className="px-4 py-3 bg-white border-b border-slate-100 flex items-center justify-between">
               <div className="flex items-center gap-2.5">
                 <div className="w-7 h-7 rounded-lg bg-emerald-500/10 text-emerald-600 ring-1 ring-emerald-500/20 flex items-center justify-center">
@@ -315,7 +460,8 @@ export default function NotificationMenu({ navigate }: NotificationMenuProps) {
                   <button
                     type="button"
                     onClick={handleMarkAllAsRead}
-                    className="text-[11.5px] font-semibold text-emerald-700 hover:text-emerald-800 hover:bg-emerald-50 px-2 py-1 rounded-lg inline-flex items-center gap-1 transition-colors cursor-pointer"
+                    disabled={markingAll}
+                    className="text-[11.5px] font-semibold text-emerald-700 hover:text-emerald-800 hover:bg-emerald-50 px-2 py-1 rounded-lg inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-60"
                     title="ทำเครื่องหมายว่าอ่านแล้วทั้งหมด"
                   >
                     <CheckCheck size={13} />
@@ -325,7 +471,7 @@ export default function NotificationMenu({ navigate }: NotificationMenuProps) {
 
                 <button
                   type="button"
-                  onClick={closeMenuAndSyncSeen}
+                  onClick={() => setIsOpen(false)}
                   className="w-7 h-7 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 flex items-center justify-center transition-colors cursor-pointer"
                   aria-label="ปิดการแจ้งเตือน"
                 >
@@ -334,7 +480,7 @@ export default function NotificationMenu({ navigate }: NotificationMenuProps) {
               </div>
             </div>
 
-            {/* 2. แถบตัวกรองแบบ Segmented Pill Switch (ทันสมัย สมมาตร ไม่เกะกะ) */}
+            {/* 2. แถบตัวกรอง: ทั้งหมด / ยังไม่อ่าน */}
             <div className="px-3.5 py-2 bg-white border-b border-slate-100/80">
               <div className="flex p-0.5 bg-slate-100/90 rounded-xl text-xs font-medium">
                 <button
@@ -380,9 +526,16 @@ export default function NotificationMenu({ navigate }: NotificationMenuProps) {
               </div>
             </div>
 
-            {/* 3. รายการแจ้งเตือน (Card-in-List Mini-Cards: พอดี 3-4 การ์ด ไม่โดนตัดขอบล่าง) */}
+            {/* 3. รายการแจ้งเตือนจริงจากฐานข้อมูล */}
             <div className="p-2.5 space-y-2 max-h-[380px] overflow-y-auto bg-slate-50/50 [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-slate-200 [&::-webkit-scrollbar-track]:bg-transparent">
-              {filteredNotifications.length === 0 ? (
+              {loading && notifications.length === 0 ? (
+                <div className="py-10 px-4 text-center flex flex-col items-center justify-center gap-2 bg-white rounded-xl border border-slate-100">
+                  <Loader2 size={20} className="animate-spin text-emerald-600" />
+                  <p className="text-xs font-medium text-slate-500">
+                    กำลังโหลดการแจ้งเตือน...
+                  </p>
+                </div>
+              ) : filteredNotifications.length === 0 ? (
                 <div className="py-9 px-4 text-center flex flex-col items-center justify-center gap-2 bg-white rounded-xl border border-dashed border-slate-200">
                   <div className="w-10 h-10 rounded-2xl bg-slate-50 ring-1 ring-inset ring-slate-200/70 flex items-center justify-center text-slate-300">
                     <Bell size={18} />
@@ -391,78 +544,99 @@ export default function NotificationMenu({ navigate }: NotificationMenuProps) {
                     <p className="text-xs font-semibold text-slate-600">
                       {filter === "unread"
                         ? "ไม่มีการแจ้งเตือนที่ยังไม่อ่าน"
-                        : "ไม่มีการแจ้งเตือนใหม่ในขณะนี้"}
+                        : "ยังไม่มีการแจ้งเตือนในขณะนี้"}
                     </p>
                     <p className="text-[11px] text-slate-400 mt-0.5">
                       {filter === "unread"
-                        ? "คุณเปิดอ่านการแจ้งเตือนทั้งหมดแล้ว"
-                        : "ระบบจะแจ้งเตือนเมื่อมีบทเรียนหรือกิจกรรมใหม่"}
+                        ? "คุณเปิดอ่านการแจ้งเตือนทั้งหมดเรียบร้อยแล้ว"
+                        : "ระบบจะแจ้งเตือนเมื่อมีการอัปเดตสิทธิ์หรือคอร์สเรียนใหม่"}
                     </p>
                   </div>
                 </div>
               ) : (
                 filteredNotifications.map((item) => {
                   const isUnread = !item.isRead;
+                  const iconStyle = renderNotificationIcon(item.type);
+                  const isCourseDeepLink =
+                    item.type === "course" ||
+                    item.type === "content" ||
+                    Boolean(
+                      item.link &&
+                        (item.link.includes("courseId=") ||
+                          item.link.includes("course=") ||
+                          item.link.startsWith("/courses/")),
+                    );
 
                   return (
                     <div
                       key={item.id}
+                      role="button"
+                      tabIndex={0}
                       onClick={() => handleItemClick(item)}
-                      className={`group relative flex items-start gap-2.5 p-2.5 rounded-xl border transition-all duration-200 cursor-pointer text-left ${
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          handleItemClick(item);
+                        }
+                      }}
+                      className={`group relative flex items-start gap-2.5 p-2.5 rounded-xl border transition-all duration-200 cursor-pointer hover:bg-emerald-50/50 text-left ${
                         isUnread
                           ? "bg-white border-emerald-200 shadow-2xs hover:shadow-xs hover:border-emerald-300 ring-1 ring-emerald-500/10"
-                          : "bg-white border-slate-200/70 hover:border-emerald-200 hover:shadow-2xs"
+                          : "bg-white/90 border-slate-200/70 hover:border-emerald-200 hover:shadow-2xs"
                       }`}
                     >
-                      {/* ไอคอนด้านซ้าย (Squircle with Glow) */}
+                      {/* ไอคอนตามประเภทเหตุการณ์ */}
                       <div className="relative shrink-0 mt-0.5">
                         <div
-                          className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 shadow-2xs ring-1 ring-inset group-hover:scale-105 transition-transform ${
-                            item.type === "course"
-                              ? "bg-emerald-500/10 text-emerald-600 ring-emerald-500/20"
-                              : item.type === "quiz"
-                                ? "bg-amber-500/10 text-amber-600 ring-amber-500/20"
-                                : "bg-sky-500/10 text-sky-600 ring-sky-500/20"
-                          }`}
+                          className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 shadow-2xs ring-1 ring-inset group-hover:scale-105 transition-transform ${iconStyle.boxClass}`}
                         >
-                          {item.type === "course" ? (
-                            <BookOpen size={16} className="stroke-[2.2]" />
-                          ) : item.type === "quiz" ? (
-                            <Award size={16} className="stroke-[2.2]" />
-                          ) : (
-                            <Sparkles size={16} className="stroke-[2.2]" />
-                          )}
+                          {iconStyle.icon}
                         </div>
                         {isUnread && (
                           <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-white shadow-2xs" />
                         )}
                       </div>
 
-                      {/* กล่องข้อความฝั่งขวา */}
+                      {/* ข้อความแจ้งเตือน */}
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center justify-between gap-2">
-                          <h4 className="text-[13px] font-bold text-slate-800 group-hover:text-emerald-700 transition-colors leading-snug truncate">
+                          <h4
+                            className={`text-[13px] transition-colors leading-snug truncate ${
+                              isUnread
+                                ? "font-bold text-slate-900 group-hover:text-emerald-700"
+                                : "font-semibold text-slate-700 group-hover:text-emerald-700"
+                            }`}
+                          >
                             {item.title}
                           </h4>
                           <span className="text-[11px] font-medium text-slate-400 shrink-0 whitespace-nowrap">
-                            {item.time}
+                            {formatRelativeThaiTime(item.createdAt)}
                           </span>
                         </div>
 
                         <p className="mt-0.5 text-xs text-slate-500 line-clamp-2 leading-relaxed">
                           {item.message}
                         </p>
+
+                        {isCourseDeepLink && (
+                          <span className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 group-hover:text-emerald-800">
+                            <span>เข้าสู่เนื้อหาหลักสูตร</span>
+                            <ArrowRight
+                              size={11}
+                              className="group-hover:translate-x-0.5 transition-transform"
+                            />
+                          </span>
+                        )}
                       </div>
 
-                      {/* ลูกศรด้านขวาเมื่อ Hover */}
-                      <ChevronRight className="w-4 h-4 text-slate-300 group-hover:text-emerald-600 opacity-0 group-hover:opacity-100 group-hover:translate-x-0.5 transition-all self-center shrink-0" />
+                      <ChevronRight className="w-4 h-4 text-slate-400 group-hover:text-emerald-600 group-hover:translate-x-0.5 transition-all self-center shrink-0" />
                     </div>
                   );
                 })
               )}
             </div>
 
-            {/* 4. ส่วนท้าย (Refined Bottom Bar) */}
+            {/* 4. ส่วนท้าย */}
             <div className="p-2 bg-white border-t border-slate-100 text-center">
               <button
                 type="button"
@@ -470,12 +644,17 @@ export default function NotificationMenu({ navigate }: NotificationMenuProps) {
                   if (filter === "unread") {
                     setFilter("all");
                   } else {
-                    closeMenuAndSyncSeen();
+                    void fetchNotifications(false);
+                    setIsOpen(false);
                   }
                 }}
                 className="w-full py-2 px-3 rounded-xl hover:bg-emerald-50/70 text-xs font-semibold text-emerald-700 hover:text-emerald-800 inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer group"
               >
-                <span>ดูการแจ้งเตือนทั้งหมด</span>
+                <span>
+                  {filter === "unread"
+                    ? "ดูการแจ้งเตือนทั้งหมด"
+                    : "ปิดหน้าต่างการแจ้งเตือน"}
+                </span>
                 <ArrowRight
                   size={13}
                   className="text-emerald-600 group-hover:translate-x-0.5 transition-transform"

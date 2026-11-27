@@ -23,6 +23,7 @@ import {
   sortCoursesLatestFirst,
 } from "../../lib/types";
 import { useCompany } from "../../lib/company-context";
+import { courseHasQuiz } from "../../lib/course-progress";
 import CourseCard, { getCourseCoverImage } from "../CourseCard";
 
 type MySortOption = "in_progress_first" | "progress_desc" | "progress_asc" | "latest";
@@ -38,6 +39,7 @@ export interface MyCoursesViewProps {
   category: string;
   setCategory: (cat: string) => void;
   percent: (c: PublicCourse) => number;
+  isCompleted?: (c: PublicCourse) => boolean;
   openCourse: (c: PublicCourse, lessonIndex?: number) => void;
   setCertificate?: (course: PublicCourse | null) => void;
   navigate: (v: View) => void;
@@ -51,6 +53,7 @@ export default function MyCoursesView({
   category,
   setCategory,
   percent,
+  isCompleted,
   openCourse,
   navigate,
 }: MyCoursesViewProps) {
@@ -74,6 +77,11 @@ export default function MyCoursesView({
     return sortCoursesLatestFirst(list);
   }, [filtered, activeCompany]);
 
+  const checkCompleted = (course: PublicCourse) =>
+    isCompleted
+      ? isCompleted(course)
+      : !courseHasQuiz(course) && percent(course) >= 100;
+
   // All courses started by this user in the active company
   const allMyCourses = useMemo(
     () => companyCourses.filter((c) => percent(c) > 0),
@@ -83,22 +91,23 @@ export default function MyCoursesView({
   const inProgressCourses = useMemo(
     () =>
       allMyCourses
-        .filter((c) => {
-          const p = percent(c);
-          return p > 0 && p < 100;
-        })
+        .filter((c) => !checkCompleted(c) && percent(c) > 0)
         .sort((a, b) => percent(b) - percent(a)),
-    [allMyCourses, percent],
+    [allMyCourses, percent, isCompleted],
   );
 
   const completedCourses = useMemo(
-    () => allMyCourses.filter((c) => percent(c) === 100),
-    [allMyCourses, percent],
+    () => allMyCourses.filter((c) => checkCompleted(c)),
+    [allMyCourses, percent, isCompleted],
   );
 
-  // Featured course to resume right away (highest progress among in-progress courses)
+  // Featured course to resume right away (highest progress among incomplete courses)
   const upNextCourse = inProgressCourses[0] || null;
-  const upNextPct = upNextCourse ? percent(upNextCourse) : 0;
+  const upNextRawPct = upNextCourse ? percent(upNextCourse) : 0;
+  const upNextAwaitingQuiz = Boolean(
+    upNextCourse && upNextRawPct >= 100 && !checkCompleted(upNextCourse),
+  );
+  const upNextPct = upNextAwaitingQuiz ? 95 : upNextRawPct;
 
   // Categories with counts specifically from the user's started courses
   const myCategoryItems = useMemo(() => {
@@ -120,22 +129,28 @@ export default function MyCoursesView({
 
     if (sortBy === "in_progress_first") {
       return [...base].sort((a, b) => {
-        const pa = percent(a);
-        const pb = percent(b);
-        const aInProg = pa > 0 && pa < 100 ? 1 : 0;
-        const bInProg = pb > 0 && pb < 100 ? 1 : 0;
+        const aInProg = !checkCompleted(a) && percent(a) > 0 ? 1 : 0;
+        const bInProg = !checkCompleted(b) && percent(b) > 0 ? 1 : 0;
         if (aInProg !== bInProg) return bInProg - aInProg;
-        return pb - pa;
+        return percent(b) - percent(a);
       });
     }
     if (sortBy === "progress_desc") {
-      return [...base].sort((a, b) => percent(b) - percent(a));
+      return [...base].sort((a, b) => {
+        const doneDiff = Number(checkCompleted(b)) - Number(checkCompleted(a));
+        if (doneDiff !== 0) return doneDiff;
+        return percent(b) - percent(a);
+      });
     }
     if (sortBy === "progress_asc") {
-      return [...base].sort((a, b) => percent(a) - percent(b));
+      return [...base].sort((a, b) => {
+        const doneDiff = Number(checkCompleted(a)) - Number(checkCompleted(b));
+        if (doneDiff !== 0) return doneDiff;
+        return percent(a) - percent(b);
+      });
     }
     return base;
-  }, [companyFiltered, percent, sortBy]);
+  }, [companyFiltered, percent, sortBy, isCompleted]);
 
   const hasActiveFilters =
     category !== "ทั้งหมด" ||
@@ -163,14 +178,20 @@ export default function MyCoursesView({
               className="my-upnext-img"
             />
             <div className="my-upnext-thumb-overlay" />
-            <span className="my-upnext-pct-badge">เรียนแล้ว {upNextPct}%</span>
+            <span className="my-upnext-pct-badge">
+              {upNextAwaitingQuiz ? "รอทำแบบทดสอบ" : `เรียนแล้ว ${upNextPct}%`}
+            </span>
           </div>
 
           <div className="my-upnext-body">
             <div className="my-upnext-top">
               <span className="my-upnext-kicker">
                 <Flame size={13} />
-                <span>เรียนต่อจากที่ค้างไว้ · อีกเพียง {100 - upNextPct}% จะเรียนจบคอร์สนี้</span>
+                <span>
+                  {upNextAwaitingQuiz
+                    ? "เรียนบทเรียนครบแล้ว · เหลือทำแบบทดสอบวัดผลเพื่อจบคอร์ส"
+                    : `เรียนต่อจากที่ค้างไว้ · อีกเพียง ${100 - upNextPct}% จะเรียนจบคอร์สนี้`}
+                </span>
               </span>
               <span className="my-upnext-cat">{upNextCourse.category}</span>
             </div>
@@ -185,7 +206,7 @@ export default function MyCoursesView({
               <div className="my-upnext-progress-wrap">
                 <div className="my-upnext-progress-labels">
                   <span>ความคืบหน้าของคุณในคอร์สนี้</span>
-                  <strong>{upNextPct}%</strong>
+                  <strong>{upNextAwaitingQuiz ? "รอสอบวัดผล" : `${upNextPct}%`}</strong>
                 </div>
                 <div className="my-upnext-progress-bar">
                   <span style={{ width: `${upNextPct}%` }} />
@@ -198,7 +219,7 @@ export default function MyCoursesView({
                 onClick={() => openCourse(upNextCourse)}
               >
                 <Play size={15} fill="currentColor" />
-                <span>เรียนต่อให้จบ</span>
+                <span>{upNextAwaitingQuiz ? "ทำแบบทดสอบ" : "เรียนต่อให้จบ"}</span>
               </button>
             </div>
           </div>
@@ -309,6 +330,7 @@ export default function MyCoursesView({
               key={c.id}
               course={c}
               percent={percent}
+              isCompleted={checkCompleted(c)}
               openCourse={openCourse}
               priority={index <= 2}
               isFlipped={flippedCardId === c.id}

@@ -4,6 +4,7 @@ import { useState, useEffect } from "react";
 import { createPortal } from "react-dom";
 import {
   X,
+  KeyRound,
   Compass,
   PlayCircle,
   ClipboardCheck,
@@ -12,10 +13,11 @@ import {
   Video,
   FileQuestion,
   BarChart3,
+  FileSpreadsheet,
   Building2,
+  Users,
   ShieldCheck,
   Layers,
-  Activity,
   GitBranch,
   GraduationCap,
   Briefcase,
@@ -52,121 +54,145 @@ const ROLE_FLOWS: Record<
     enLabel: "Learner",
     badge: "สำหรับการเรียนรู้และพัฒนาทักษะ",
     summary:
-      "ขั้นตอนการเข้าเรียนตั้งแต่วันแรกจนถึงการสอบรับใบประกาศนียบัตรรับรองผลของบริษัท",
+      "ลำดับการใช้งานครบวงจรตั้งแต่ตั้งรหัสผ่านครั้งแรก เรียนวิดีโอ/PDF จนครบ 100% ทำข้อสอบอัตโนมัติ และรับใบประกาศนียบัตร",
     steps: [
       {
         step: 1,
-        title: "สำรวจและเลือกคอร์สเรียน",
+        title: "เข้าสู่ระบบหรือตั้งรหัสผ่านครั้งแรก",
         description:
-          "เลือกหลักสูตรที่ได้รับมอบหมายหรือสนใจจากหน้าคลังคอร์สเรียน สามารถคลิกพลิกการ์ดเพื่อดูสารบัญบทเรียนล่วงหน้าได้",
-        highlight: "เมนู: ภาพรวมของฉัน / สำรวจคอร์สเรียน",
-        icon: <Compass size={17} />,
+          "ล็อกอินด้วยอีเมล+รหัสผ่าน, OTP 6 หลัก หรือ Microsoft 365 หากเพิ่งเริ่มต้นใช้งานให้กดปุ่ม 'ยังไม่มีรหัสผ่าน?' เพื่อรับลิงก์ตั้งรหัสผ่านทางอีเมล",
+        highlight: "รองรับปุ่ม 'ยังไม่มีรหัสผ่าน?' & ตั้งค่าโปรไฟล์บัตรพนักงาน",
+        icon: <KeyRound size={17} />,
       },
       {
         step: 2,
-        title: "รับชมวิดีโอให้ครบตามเกณฑ์",
+        title: "สำรวจและเลือกคอร์สเรียนในบริษัท",
         description:
-          "รับชมวิดีโอแต่ละบทเรียนจนครบ 100% ระบบจะบันทึกเวลาเรียนแบบเรียลไทม์อัตโนมัติ สามารถกลับมาเรียนต่อจากจุดเดิมได้ตลอดเวลา",
-        highlight: "ระบบป้องกันการกดข้ามหากยังดูไม่จบ",
-        icon: <PlayCircle size={17} />,
+          "เลือกคอร์สจากหน้าภาพรวมหรือสำรวจคอร์สเรียน หากได้รับสิทธิ์หลายบริษัทสามารถสลับบริษัทผ่านปุ่มฟันเฟืองมุมขวาบนได้ทันที",
+        highlight: "เมนู: ภาพรวมของฉัน / สำรวจคอร์สเรียน / การเรียนรู้ของฉัน",
+        icon: <Compass size={17} />,
       },
       {
         step: 3,
-        title: "ทำแบบทดสอบประเมินผล",
+        title: "เรียนวิดีโอ & อ่านเอกสาร PDF (Auto-Complete 100%)",
         description:
-          "เมื่อเรียนครบทุกบทเรียนในหลักสูตร (100%) แท็บ 'แบบทดสอบ' จะปลดล็อกอัตโนมัติ ให้เลือกคำตอบที่ถูกต้องเพื่อส่งประเมินผล",
-        highlight: "ปลดล็อกเมื่อเรียนครบทุกบทเรียน",
-        icon: <ClipboardCheck size={17} />,
+          "รับชมวิดีโอหรืออ่านเอกสาร PDF ทีละหน้าให้ครบ 100% ระบบจะบันทึกความคืบหน้าและทำเครื่องหมายเรียนจบ (✓ 100%) ให้อัตโนมัติทันที",
+        highlight: "ป้องกันการกรอข้ามวิดีโอ & ป้องกันการข้ามหน้า PDF",
+        icon: <PlayCircle size={17} />,
       },
       {
         step: 4,
-        title: "ดาวน์โหลดใบประกาศนียบัตร",
+        title: "ทำแบบทดสอบวัดผล (Auto-Popup Quiz)",
         description:
-          "เมื่อผ่านแบบทดสอบ ระบบจะออกใบประกาศนียบัตรอิเล็กทรอนิกส์ประจำบริษัทให้ทันที สามารถเปิดดูหรือสั่งพิมพ์เก็บไว้ได้",
+          "เมื่อเรียนครบทุกบทเรียน ระบบจะเด้งหน้าต่างแบบทดสอบอัตโนมัติ (หรือเปิดผ่านแท็บ 'แบบทดสอบ') รองรับข้อสอบหลายข้อและทำซ้ำได้หากยังไม่ผ่านเกณฑ์",
+        highlight: "หน้าห้องเรียน 2 แท็บกระชับ: รายละเอียด & แบบทดสอบ",
+        icon: <ClipboardCheck size={17} />,
+      },
+      {
+        step: 5,
+        title: "รับและพิมพ์ใบประกาศนียบัตร",
+        description:
+          "เมื่อสอบผ่านแล้ว กดปุ่ม 'รับใบประกาศนียบัตร' เพื่อเข้าสู่หน้าใบประกาศนียบัตรจริงและเปิดใบรับรองแบบทางการสำหรับสั่งพิมพ์หรือบันทึกเป็น PDF",
         highlight: "เมนู: ใบประกาศนียบัตร",
         icon: <Award size={17} />,
       },
     ],
   },
   manager: {
-    label: "ผู้จัดการ",
-    enLabel: "Manager",
-    badge: "สำหรับบริหารหลักสูตรภายในบริษัท",
+    label: "ผู้จัดการเรียน",
+    enLabel: "Instructor / Manager",
+    badge: "สำหรับสร้างคอร์สและติดตามผลในบริษัท",
     summary:
-      "ขั้นตอนการสร้างเนื้อหา อัปโหลดสื่อการสอน และติดตามผลการเรียนรู้ของพนักงานในสังกัดบริษัทตนเอง",
+      "ขั้นตอนการสร้างหลักสูตรวิดีโอ/PDF ตั้งชุดแบบทดสอบ ตรวจสอบรายงานผู้เรียนแยกบริษัท 100% และส่งออกไฟล์ Excel 2 ชีต",
     steps: [
       {
         step: 1,
-        title: "เข้าเมนูจัดการระบบ",
+        title: "เข้าเมนูจัดการหลักสูตร",
         description:
-          "เข้าสู่พื้นที่สำหรับผู้จัดการเรียน เพื่อดูรายการหลักสูตรทั้งหมดและรายชื่อผู้เข้าอบรมที่อยู่ในสังกัดบริษัทของคุณ",
-        highlight: "เมนู: จัดการระบบ",
+          "เปิดเมนู 'จัดการระบบ > จัดการหลักสูตร' เพื่อตรวจสอบคอร์สทั้งหมดภายในบริษัทที่คุณได้รับสิทธิ์ดูแล",
+        highlight: "เมนู: จัดการหลักสูตร (/admin/courses)",
         icon: <LayoutDashboard size={17} />,
       },
       {
         step: 2,
-        title: "สร้าง/แก้ไขหลักสูตรและอัปโหลดวิดีโอของบริษัท",
+        title: "สร้างคอร์ส อัปโหลดวิดีโอ & เอกสาร PDF",
         description:
-          "กดปุ่ม 'เพิ่มคอร์สใหม่' กำหนดชื่อ หมวดหมู่ รูปหน้าปก และอัปโหลดไฟล์วิดีโอ (MP4/WebM) ซึ่งจะผูกกับบริษัทของคุณโดยอัตโนมัติ",
-        highlight: "ระบบตรวจจับความยาววิดีโอให้อัตโนมัติ",
+          "กดสร้างคอร์สใหม่ กำหนดหมวดหมู่ อัปโหลดรูปหน้าปก และเพิ่มบทเรียนได้ทั้งคลิปวิดีโอ (MP4/WebM) หรือไฟล์เอกสาร PDF",
+        highlight: "ตรวจจับความยาววิดีโอและจำนวนหน้า PDF อัตโนมัติ",
         icon: <Video size={17} />,
       },
       {
         step: 3,
-        title: "ตั้งค่าแบบทดสอบวัดผล",
+        title: "ตั้งชุดแบบทดสอบหลายข้อและเกณฑ์ผ่าน",
         description:
-          "กำหนดคำถามท้ายหลักสูตร ตัวเลือกคำตอบ และระบุข้อที่ถูกต้อง เพื่อใช้เป็นเกณฑ์ตัดสินการมอบใบประกาศนียบัตร",
-        highlight: "สร้างชุดคำถามมาตรฐานได้ในคลิกเดียว",
+          "สร้างชุดคำถามท้ายหลักสูตรได้หลายข้อ กำหนดตัวเลือกและเฉลย เพื่อให้ระบบตรวจคะแนนและออกใบประกาศนียบัตรให้อัตโนมัติ",
+        highlight: "รองรับ Multi-Question Quiz & เด้งสอบอัตโนมัติเมื่อจบคอร์ส",
         icon: <FileQuestion size={17} />,
       },
       {
         step: 4,
-        title: "ติดตามความคืบหน้าผู้เข้าอบรม",
+        title: "ตรวจรายงานผู้เรียนแยกบริษัท 100%",
         description:
-          "ตรวจสอบสถานะการเรียนและจำนวนคอร์สที่ผ่านของพนักงานในสังกัด พร้อมส่งออกรายงานเป็นไฟล์ CSV เพื่อสรุปผล",
-        highlight: "เมนู: รายชื่อผู้ใช้งาน / ส่งออกรายงาน",
+          "เปิดหน้า 'รายงานผู้เรียน' ดูความคืบหน้าและผลสอบแบบจัดกลุ่มรายบุคคล (คลิกคลี่ดูรายคอร์สได้) หรือสลับดูแบบรายหลักสูตร พร้อมตัวกรองครบถ้วน",
+        highlight: "เมนู: รายงานผู้เรียน (/admin/reports)",
         icon: <BarChart3 size={17} />,
+      },
+      {
+        step: 5,
+        title: "ส่งออกรายงาน Excel (.xlsx) 2 ชีต",
+        description:
+          "คลิกปุ่ม 'Export Excel' เพื่อดาวน์โหลดไฟล์ Excel 2 ชีต ได้แก่ ชีต 'สรุปรายบุคคล' และชีต 'ข้อมูลดิบ_รายคอร์ส' เฉพาะข้อมูลบริษัทที่เลือก",
+        highlight: "พร้อมตัวเลขและวันที่จัดรูปแบบสำหรับทำ Pivot/รายงาน",
+        icon: <FileSpreadsheet size={17} />,
       },
     ],
   },
   admin: {
     label: "ผู้ดูแลระบบ",
-    enLabel: "Admin",
+    enLabel: "Admin / Super Admin",
     badge: "สิทธิ์สูงสุดระดับองค์กร (Multi-Company)",
     summary:
-      "ขั้นตอนการบริหารจัดการโครงสร้างบริษัทในเครือ กำหนดสิทธิ์ผู้ใช้งาน และควบคุมหลักสูตรข้ามบริษัททั้งระบบ",
+      "ขั้นตอนบริหารโครงสร้างบริษัท รายชื่อพนักงาน กำหนดสิทธิ์เมนู/บริษัท/คอร์สแบบ Real-time และดูแลหลักสูตรกับรายงานทั้งเครือ",
     steps: [
       {
         step: 1,
-        title: "สร้างและตั้งค่าบริษัท (Multi-Company)",
+        title: "สร้างและตั้งค่าบริษัทแบบ Dynamic",
         description:
-          "เพิ่มหรือแก้ไขข้อมูลบริษัทในเครือ (เช่น AGE, ABM, AAG+ หรือบริษัทใหม่) ตั้งค่าโลโก้ แบนเนอร์ และธีมสีประจำองค์กร",
+          "เพิ่มหรือแก้ไขบริษัทในเครือ (เช่น AGE, AAG+, ABM หรือบริษัทใหม่) ตั้งค่าโลโก้ แบนเนอร์ และธีมสี โดยบริษัทใหม่จะซิงค์ไปยังหน้ากำหนดสิทธิ์อัตโนมัติ",
         highlight: "เมนู: จัดการบริษัท (/admin/companies)",
         icon: <Building2 size={17} />,
       },
       {
         step: 2,
-        title: "กำหนดสิทธิ์ผู้ใช้งาน (RBAC / ซิงค์ Entra ID)",
+        title: "บริหารรายชื่อผู้ใช้งาน & ซิงค์ Entra ID",
         description:
-          "เพิ่มผู้ใช้งานใหม่ ปรับเปลี่ยนบทบาท (Learner / Manager / Admin) กำหนดสิทธิ์การเข้าถึงคอร์ส หรือซิงค์จาก Microsoft 365",
-        highlight: "เมนู: รายชื่อผู้ใช้งาน & จัดการสิทธิ์",
-        icon: <ShieldCheck size={17} />,
+          "ตรวจสอบรายชื่อพนักงานกรองตามบริษัท เพิ่มบัญชีผู้ใช้ใหม่ ซิงค์บุคลากรจาก Microsoft 365 (Azure Entra ID) ดูจำนวนคอร์สที่ผ่าน และลบบัญชี",
+        highlight: "เมนู: รายชื่อผู้ใช้งาน (/admin/users)",
+        icon: <Users size={17} />,
       },
       {
         step: 3,
-        title: "จัดการคอร์สข้ามบริษัท",
+        title: "กำหนดสิทธิ์เมนู 9 ขั้น, บริษัท & คอร์ส (Auto-Save)",
         description:
-          "สลับบริษัทผ่านเมนูฟันเฟืองบน Navbar เพื่อตรวจสอบ สร้าง แก้ไข หรือลบหลักสูตรของทุกบริษัทในเครือได้โดยไม่มีข้อจำกัด",
-        highlight: "รองรับการสลับดูข้อมูลได้ทุกบริษัท",
-        icon: <Layers size={17} />,
+          "เปิด-ปิดสิทธิ์เมนู 1 → 9, เปลี่ยนบทบาท (Role), กด Preset ด่วน/Bulk Action, เปิดสิทธิ์เข้าถึงหลายบริษัท และกำหนดคอร์สที่เข้าถึงรายบุคคล บันทึกทันทีที่คลิก",
+        highlight: "เมนู: กำหนดสิทธิ์การใช้งาน (/admin/permissions)",
+        icon: <ShieldCheck size={17} />,
       },
       {
         step: 4,
-        title: "ตรวจสอบภาพรวมทั้งระบบ",
+        title: "จัดการหลักสูตรข้ามบริษัททั้งเครือ",
         description:
-          "ติดตามสถิติจำนวนผู้ใช้งาน จำนวนหลักสูตร และผลสัมฤทธิ์การอบรมของทุกบริษัทรวมถึงส่งออกรายงานระดับผู้บริหาร",
-        highlight: "แดชบอร์ดผู้ดูแลระบบสูงสุด",
-        icon: <Activity size={17} />,
+          "สลับบริษัทผ่านเมนูฟันเฟืองบน Navbar เพื่อสร้าง แก้ไข หรือลบหลักสูตรวิดีโอ/PDF และแบบทดสอบของทุกบริษัทที่มีสิทธิ์ได้ทันที",
+        highlight: "เมนู: จัดการหลักสูตร (/admin/courses)",
+        icon: <Layers size={17} />,
+      },
+      {
+        step: 5,
+        title: "ตรวจสอบรายงานผู้เรียน & Export Excel 2 ชีต",
+        description:
+          "ติดตามสถิติและผลสัมฤทธิ์การอบรมของพนักงานแต่ละบริษัทแบบแยกข้อมูล 100% พร้อมดาวน์โหลดไฟล์ Excel 2 ชีตสำหรับผู้บริหาร",
+        highlight: "เมนู: รายงานผู้เรียน (/admin/reports)",
+        icon: <FileSpreadsheet size={17} />,
       },
     ],
   },
@@ -215,8 +241,8 @@ export default function RoleFlowModal({
     },
     {
       id: "manager",
-      label: "ผู้จัดการ",
-      sub: "Manager",
+      label: "ผู้จัดการเรียน",
+      sub: "Instructor",
       icon: <Briefcase size={15} />,
     },
     {
@@ -236,7 +262,7 @@ export default function RoleFlowModal({
       aria-labelledby="role-flow-modal-title"
     >
       <div
-        className="bg-white w-full max-w-lg rounded-2xl shadow-2xl border border-slate-100 flex flex-col max-h-[85vh] overflow-hidden animate-in zoom-in-95 duration-150"
+        className="bg-white w-full max-w-xl rounded-2xl shadow-2xl border border-slate-100 flex flex-col max-h-[86vh] overflow-hidden animate-in zoom-in-95 duration-150"
         onClick={(e) => e.stopPropagation()}
       >
         {/* 1. Header */}
@@ -246,16 +272,14 @@ export default function RoleFlowModal({
               <GitBranch size={20} className="text-emerald-200" />
             </div>
             <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <h3
-                  id="role-flow-modal-title"
-                  className="text-base sm:text-lg font-extrabold text-white truncate m-0"
-                >
-                  ขั้นตอนการทำงานตามสิทธิ์ (Role Flow)
-                </h3>
-              </div>
+              <h3
+                id="role-flow-modal-title"
+                className="text-base sm:text-lg font-extrabold text-white truncate m-0"
+              >
+                ขั้นตอนการทำงานตามสิทธิ์ (Role Flow)
+              </h3>
               <p className="text-xs text-emerald-100/80 truncate m-0">
-                เลือกดูลำดับขั้นตอนการใช้งานแยกตามบทบาทในระบบ
+                เลือกดูลำดับขั้นตอนการทำงานแยกตามบทบาทในระบบปัจจุบัน
               </p>
             </div>
           </div>
@@ -284,20 +308,20 @@ export default function RoleFlowModal({
                   className={`relative flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 py-2 px-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                     isActive
                       ? "bg-emerald-700 text-white shadow-sm"
-                      : "bg-white text-slate-600 hover:bg-emerald-50 hover:text-emerald-800 border border-slate-200/70"
+                      : "bg-white text-slate-600 hover:bg-emerald-50 hover:text-emerald-800 ring-1 ring-inset ring-slate-200/80"
                   }`}
                 >
                   {tab.icon}
                   <span className="truncate">{tab.label}</span>
                   {isCurrentUserRole && (
                     <span
-                      className={`text-[9px] px-1.5 py-0.2 rounded-full font-extrabold ${
+                      className={`text-[9px] px-1.5 py-0.5 rounded-full font-extrabold leading-none ${
                         isActive
                           ? "bg-amber-400 text-slate-950"
                           : "bg-emerald-100 text-emerald-800"
                       }`}
                     >
-                      สิทธิ์ของคุณ
+                      ของคุณ
                     </span>
                   )}
                 </button>
@@ -309,15 +333,13 @@ export default function RoleFlowModal({
         {/* 3. Body: Vertical Stepper / Timeline (Scrollable) */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
           {/* กล่องสรุปบทบาท */}
-          <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200/70 flex items-start justify-between gap-3">
-            <div>
-              <span className="inline-block text-[10px] font-extrabold uppercase tracking-wider text-emerald-800 bg-emerald-100/90 px-2.5 py-0.5 rounded-full mb-1">
-                {currentFlow.label} ({currentFlow.enLabel}) · {currentFlow.badge}
-              </span>
-              <p className="text-xs text-slate-600 leading-relaxed m-0">
-                {currentFlow.summary}
-              </p>
-            </div>
+          <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200/70">
+            <span className="inline-block text-[10px] font-extrabold uppercase tracking-wider text-emerald-800 bg-emerald-100/90 px-2.5 py-0.5 rounded-full mb-1">
+              {currentFlow.label} ({currentFlow.enLabel}) · {currentFlow.badge}
+            </span>
+            <p className="text-xs text-slate-600 leading-relaxed m-0">
+              {currentFlow.summary}
+            </p>
           </div>
 
           {/* Vertical Timeline */}
@@ -325,7 +347,7 @@ export default function RoleFlowModal({
             {currentFlow.steps.map((item, idx) => {
               const isLast = idx === currentFlow.steps.length - 1;
               return (
-                <div key={item.step} className="relative flex items-start gap-3.5 pb-5 last:pb-1">
+                <div key={item.step} className="relative flex items-start gap-3.5 pb-4 last:pb-1">
                   {/* เส้นเชื่อมแนวตั้ง */}
                   {!isLast && (
                     <div
@@ -334,7 +356,7 @@ export default function RoleFlowModal({
                     />
                   )}
 
-                  {/* วงกลมตัวเลข 1, 2, 3, 4 */}
+                  {/* วงกลมตัวเลข */}
                   <div className="relative z-10 w-8 h-8 rounded-full bg-emerald-700 text-white font-extrabold text-xs flex items-center justify-center shrink-0 shadow-sm ring-4 ring-emerald-50">
                     {item.step}
                   </div>

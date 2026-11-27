@@ -47,25 +47,53 @@ export default function CertificatesView({
         </div>
         <div className="achievement-showcase-photos">
           <div className="achievement-photo-item">
-            <Image
-              src={companyInfo.bannerPath || "/images/age-team-banner.jpg"}
-              alt={`บรรยากาศการอบรมและพัฒนาศักยภาพทีมงาน ${companyInfo.shortName}`}
-              width={260}
-              height={150}
-              loading="lazy"
-              className="rounded-cover-img"
-            />
+            {companyInfo.bannerPath ? (
+              <Image
+                src={companyInfo.bannerPath}
+                alt={`บรรยากาศการอบรมและพัฒนาศักยภาพทีมงาน ${companyInfo.shortName}`}
+                width={260}
+                height={150}
+                unoptimized={
+                  companyInfo.bannerPath.startsWith("data:") ||
+                  companyInfo.bannerPath.startsWith("http")
+                }
+                loading="lazy"
+                className="rounded-cover-img"
+              />
+            ) : (
+              <div className="rounded-cover-img w-[260px] h-[150px] bg-gradient-to-br from-emerald-900 via-emerald-800 to-teal-900 flex items-center justify-center text-white font-bold text-lg tracking-wider">
+                {(companyInfo.badge || companyInfo.shortName || "CO")
+                  .trim()
+                  .slice(0, 4)
+                  .toUpperCase()}
+              </div>
+            )}
             <span>การอบรมและพัฒนาทีมงาน</span>
           </div>
           <div className="achievement-photo-item">
-            <Image
-              src={companyInfo.logoPath}
-              alt={`สัญลักษณ์แห่งความภูมิใจ ${companyInfo.shortName}`}
-              width={260}
-              height={150}
-              loading="lazy"
-              className="rounded-cover-img object-contain bg-white/80 p-4"
-            />
+            {companyInfo.logoPath ? (
+              <Image
+                src={companyInfo.logoPath}
+                alt={`สัญลักษณ์แห่งความภูมิใจ ${companyInfo.shortName}`}
+                width={260}
+                height={150}
+                unoptimized={
+                  companyInfo.logoPath.startsWith("data:") ||
+                  companyInfo.logoPath.startsWith("http")
+                }
+                loading="lazy"
+                className="rounded-cover-img object-contain bg-white/80 p-4"
+              />
+            ) : (
+              <div className="rounded-cover-img w-[260px] h-[150px] bg-white/90 flex items-center justify-center p-4">
+                <div className="w-16 h-16 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-700 font-bold text-xl flex items-center justify-center shrink-0">
+                  {(companyInfo.badge || companyInfo.shortName || "CO")
+                    .trim()
+                    .slice(0, 2)
+                    .toUpperCase()}
+                </div>
+              </div>
+            )}
             <span>มาตรฐานบริการระดับพรีเมียม</span>
           </div>
         </div>

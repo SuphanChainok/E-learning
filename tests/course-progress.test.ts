@@ -1,6 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { courseProgress, normalizeProgress } from "../lib/course-progress.ts";
+import {
+  courseHasQuiz,
+  courseProgress,
+  isCourseCompleted,
+  normalizeProgress,
+} from "../lib/course-progress.ts";
 import type { PublicCourse, Progress } from "../lib/types";
 
 const course = {
@@ -114,4 +119,90 @@ test("PDF lesson completion at 100% automatically marks lesson done in normalize
   assert.deepEqual(normalized.completed, ["pdf-1"]);
   assert.equal(courseProgress(pdfCourse, normalized).percent, 100);
   assert.equal(courseProgress(pdfCourse, normalized).complete, true);
+});
+
+test("isCourseCompleted treats 100% lessons without passed quiz as incomplete", () => {
+  const courseWithQuiz = {
+    ...course,
+    quiz: { question: "คำถามวัดผล", options: ["ก", "ข"], answer: 0 },
+  } as PublicCourse;
+
+  assert.equal(courseHasQuiz(courseWithQuiz), true);
+  assert.equal(courseHasQuiz(course), false);
+
+  const lessonsDoneNoQuizAttempt: Progress = {
+    userId: "u",
+    courseId: "c-quiz",
+    completed: ["a", "b"],
+    videoProgress: [
+      {
+        userId: "u",
+        courseId: "c-quiz",
+        lessonId: "a",
+        currentTime: 60,
+        maxWatchedTime: 60,
+        durationSeconds: 60,
+        completed: true,
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        revision: 1,
+      },
+      {
+        userId: "u",
+        courseId: "c-quiz",
+        lessonId: "b",
+        currentTime: 180,
+        maxWatchedTime: 180,
+        durationSeconds: 180,
+        completed: true,
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        revision: 1,
+      },
+    ],
+    passed: false,
+  };
+
+  assert.equal(courseProgress(courseWithQuiz, lessonsDoneNoQuizAttempt).percent, 100);
+  assert.equal(
+    isCourseCompleted(courseWithQuiz, lessonsDoneNoQuizAttempt),
+    false,
+    "Finished lessons without passing quiz must not count as completed",
+  );
+
+  const lessonsDoneAndPassed: Progress = {
+    ...lessonsDoneNoQuizAttempt,
+    passed: true,
+    quizScore: 1,
+    quizTotal: 1,
+  };
+  assert.equal(isCourseCompleted(courseWithQuiz, lessonsDoneAndPassed), true);
+
+  const incompleteLessonsWithStalePassed: Progress = {
+    ...lessonsDoneAndPassed,
+    videoProgress: [
+      {
+        userId: "u",
+        courseId: "c-quiz",
+        lessonId: "a",
+        currentTime: 60,
+        maxWatchedTime: 60,
+        durationSeconds: 60,
+        completed: true,
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        revision: 1,
+      },
+      {
+        userId: "u",
+        courseId: "c-quiz",
+        lessonId: "b",
+        currentTime: 30,
+        maxWatchedTime: 30,
+        durationSeconds: 180,
+        completed: false,
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        revision: 1,
+      },
+    ],
+  };
+  assert.equal(isCourseCompleted(courseWithQuiz, incompleteLessonsWithStalePassed), false);
+  assert.equal(isCourseCompleted(course, lessonsDoneNoQuizAttempt), true);
 });

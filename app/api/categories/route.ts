@@ -16,10 +16,12 @@ const DEFAULT_CATEGORY_NAMES: string[] = COURSE_CATEGORIES.slice(1);
 
 const globals = globalThis as unknown as {
   aagCategories?: CategoryItem[];
+  aagCategoriesDbCache?: { data: CategoryItem[]; expiresAt: number } | null;
 };
 if (!globals.aagCategories) {
   globals.aagCategories = [];
 }
+const CATEGORIES_CACHE_TTL_MS = 15_000;
 
 function getSessionFromRequest(req: NextRequest) {
   const cookieToken = req.cookies.get("aag_session")?.value;
@@ -49,26 +51,38 @@ export async function GET(req: NextRequest) {
 
     let dbCategories: CategoryItem[] = [];
     if (!demo) {
-      try {
-        const db = await database();
-        const docs = await db
-          .collection("categories")
-          .find({}, { projection: { _id: 0 } })
-          .sort({ createdAt: 1 })
-          .toArray();
-        dbCategories = docs
-          .filter((d: any) => typeof d?.name === "string" && d.name.trim())
-          .map((d: any) => ({
-            id: String(d.id || d.name),
-            name: String(d.name).trim(),
-            companyCode: normalizeCompanyCode(d.companyCode || "ALL") || "ALL",
-            isDefault: false,
-            createdAt: d.createdAt
-              ? new Date(d.createdAt).toISOString()
-              : undefined,
-          }));
-      } catch {
-        // Fallback to in-memory categories seamlessly
+      const now = Date.now();
+      if (
+        globals.aagCategoriesDbCache &&
+        globals.aagCategoriesDbCache.expiresAt > now
+      ) {
+        dbCategories = globals.aagCategoriesDbCache.data;
+      } else {
+        try {
+          const db = await database();
+          const docs = await db
+            .collection("categories")
+            .find({}, { projection: { _id: 0 } })
+            .sort({ createdAt: 1 })
+            .toArray();
+          dbCategories = docs
+            .filter((d: any) => typeof d?.name === "string" && d.name.trim())
+            .map((d: any) => ({
+              id: String(d.id || d.name),
+              name: String(d.name).trim(),
+              companyCode: normalizeCompanyCode(d.companyCode || "ALL") || "ALL",
+              isDefault: false,
+              createdAt: d.createdAt
+                ? new Date(d.createdAt).toISOString()
+                : undefined,
+            }));
+          globals.aagCategoriesDbCache = {
+            data: dbCategories,
+            expiresAt: Date.now() + CATEGORIES_CACHE_TTL_MS,
+          };
+        } catch {
+          // Fallback to in-memory categories seamlessly
+        }
       }
     }
 
@@ -276,6 +290,7 @@ export async function POST(req: NextRequest) {
 
     if (!globals.aagCategories) globals.aagCategories = [];
     globals.aagCategories.push(newCategory);
+    globals.aagCategoriesDbCache = null;
 
     return NextResponse.json(
       { ok: true, category: newCategory },
