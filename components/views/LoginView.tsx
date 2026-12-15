@@ -121,7 +121,7 @@ export default function LoginView({
       >
         <Image
           src="/images/age-showroom-login.jpg"
-          alt="โชว์รูมและบรรยากาศการทำงานของ AGE Auto Gallery"
+          alt="โชว์รูมและบรรยากาศการทำงานของ AGE Group"
           fill
           loading="lazy"
           sizes="(max-width: 768px) 1vw, 50vw"
@@ -153,7 +153,7 @@ export default function LoginView({
           </div>
 
           <span className="login-hero-kicker block text-[11px] font-bold tracking-[0.2em] text-[#F3C65F]">
-            AGE AUTO GALLERY · A LITTLE LEARNING. A BIG DIFFERENCE.
+            AGE GROUP · A LITTLE LEARNING. A BIG DIFFERENCE.
           </span>
           <h1 className="login-hero-heading mt-5 mb-4 text-4xl font-bold leading-[1.5] tracking-tight text-white drop-shadow-lg lg:text-5xl lg:leading-[1.5]">
             พื้นที่เล็ก ๆ
@@ -165,13 +165,13 @@ export default function LoginView({
           <p className="login-hero-subcopy m-0 text-base text-white/90 drop-shadow">
             เติมความรู้ สร้างทักษะ และก้าวไปข้างหน้า
             <br />
-            ด้วยกันกับพวกเราชาว AGE Auto Gallery (AAG+)
+            ด้วยกันกับพวกเราชาว AGE Group
           </p>
 
           <div className="login-glass-card mt-8 inline-flex max-w-md items-center gap-4 rounded-2xl border border-white/20 bg-white/10 p-5 shadow-xl backdrop-blur-md">
             <Image
               src="/images/age-showroom-feature.jpg"
-              alt="โชว์รูมรถยนต์ AGE Auto Gallery"
+              alt="โชว์รูมรถยนต์ AGE Group"
               width={80}
               height={58}
               loading="lazy"
@@ -179,7 +179,7 @@ export default function LoginView({
             />
             <div>
               <strong className="block text-sm text-[#F3C65F]">
-                AGE Auto Gallery Excellence
+                AGE Group Excellence
               </strong>
               <small className="mt-0.5 block text-xs leading-relaxed text-white/85">
                 ยกระดับมาตรฐานการบริการและความเชี่ยวชาญของทีมงานทุกคน
@@ -351,11 +351,11 @@ export default function LoginView({
             <div className="relative z-10">
               <span className="mb-5 inline-flex items-center gap-2 rounded-full bg-white/95 px-3.5 py-1.5 text-[10px] sm:text-[11px] font-bold tracking-widest text-[#064e3b] shadow-xs">
                 <Leaf size={13} className="text-emerald-700" />
-                AGE AUTO GALLERY · LMS
+                AGE Group LMS
               </span>
 
               <h2 className="mt-0 mb-2 text-2xl sm:text-3xl font-extrabold tracking-tight text-white drop-shadow-xs">
-                เข้าสู่ระบบ AAG+
+                E learning AGE Group
               </h2>
               <p className="mt-0 mb-6 text-xs sm:text-sm text-white/85 leading-relaxed">
                 กรอกอีเมลและรหัสผ่านของคุณเพื่อเข้าสู่ระบบการเรียนรู้
@@ -513,7 +513,7 @@ export default function LoginView({
           </div>
 
           <small className="mt-5 block text-center text-[11px] text-gray-500">
-            © {new Date().getFullYear()} AGE Auto Gallery (AGE Group). เติบโตไปด้วยกันทุกวัน
+            © {new Date().getFullYear()} AGE Group เติบโตไปด้วยกันทุกวัน
           </small>
         </div>
       </section>

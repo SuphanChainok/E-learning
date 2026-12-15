@@ -191,7 +191,7 @@ async function api(path: string, method = "GET", body?: unknown) {
       fetch("/api/auth/logout", {
         method: "POST",
         credentials: "same-origin",
-      }).catch(() => {});
+      }).catch(() => { });
       if (window.location.pathname !== "/") {
         window.location.assign("/");
       }
@@ -559,7 +559,7 @@ function AcademyContent({
           fetch("/api/auth/logout", {
             method: "POST",
             credentials: "same-origin",
-          }).catch(() => {});
+          }).catch(() => { });
           if (!cancelled) {
             setUser(null);
             if (window.location.pathname !== "/") {
@@ -737,7 +737,7 @@ function AcademyContent({
         normalizeCompanyCode(
           new URLSearchParams(window.location.search).get("company"),
         ) || activeCompanyLiveRef.current;
-      void refreshRef.current(targetComp as Company).catch(() => {});
+      void refreshRef.current(targetComp as Company).catch(() => { });
     }
   }, [pendingCourseId, pendingLessonId, courses, ready, user?.id]);
 
@@ -810,17 +810,17 @@ function AcademyContent({
         item.courseId !== pdf.courseId
           ? item
           : {
-              ...item,
-              completed: pdf.completed
-                ? Array.from(new Set([...item.completed, pdf.lessonId]))
-                : item.completed,
-              pdfProgress: [
-                ...(item.pdfProgress ?? []).filter(
-                  (entry) => entry.lessonId !== pdf.lessonId,
-                ),
-                pdf,
-              ],
-            },
+            ...item,
+            completed: pdf.completed
+              ? Array.from(new Set([...item.completed, pdf.lessonId]))
+              : item.completed,
+            pdfProgress: [
+              ...(item.pdfProgress ?? []).filter(
+                (entry) => entry.lessonId !== pdf.lessonId,
+              ),
+              pdf,
+            ],
+          },
       );
     });
   }, []);
@@ -1397,9 +1397,9 @@ function AcademyContent({
           : [];
         const safeAns =
           typeof q.answer === "number" &&
-          Number.isInteger(q.answer) &&
-          q.answer >= 0 &&
-          q.answer < opts.length
+            Number.isInteger(q.answer) &&
+            q.answer >= 0 &&
+            q.answer < opts.length
             ? q.answer
             : 0;
         return {
@@ -1718,9 +1718,8 @@ function AcademyContent({
         onToggleCollapse={() => setIsSidebarCollapsed((prev) => !prev)}
       />
       <div
-        className={`main-area ${
-          isSidebarCollapsed ? "collapsed lg:ml-20" : "lg:ml-64"
-        } transition-all duration-300 ease-in-out`}
+        className={`main-area ${isSidebarCollapsed ? "collapsed lg:ml-20" : "lg:ml-64"
+          } transition-all duration-300 ease-in-out`}
       >
         <Navbar
           user={user}
