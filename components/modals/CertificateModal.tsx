@@ -1,5 +1,5 @@
 "use client";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import Image from "next/image";
 import { Award, X, Printer, ShieldCheck } from "lucide-react";
 import {
@@ -8,6 +8,8 @@ import {
   type Progress,
   type Company,
   COMPANIES_INFO,
+  normalizeCompanyCode,
+  resolveCertificateSignatory,
 } from "../../lib/types";
 import { useCompany } from "../../lib/company-context";
 
@@ -177,7 +179,23 @@ export default function CertificateModal({
   pFor,
   onClose,
 }: CertificateModalProps) {
-  const { companyInfo } = useCompany();
+  const { companyInfo, dynamicCompanies } = useCompany();
+  const [sigImgError, setSigImgError] = useState(false);
+
+  const progressRecord = certificate ? pFor(certificate.id) : undefined;
+  const certCompany = ((certificate?.company || "AGE") as Company);
+  const matchedCompany = dynamicCompanies.find(
+    (c) => normalizeCompanyCode(c.id) === normalizeCompanyCode(certCompany),
+  );
+  const resolvedSignatory = resolveCertificateSignatory({
+    snapshot: progressRecord,
+    course: certificate,
+    company: matchedCompany,
+  });
+
+  useEffect(() => {
+    setSigImgError(false);
+  }, [resolvedSignatory.signatureUrl, certificate?.id]);
 
   useEffect(() => {
     if (!certificate) return;
@@ -190,20 +208,19 @@ export default function CertificateModal({
 
   if (!certificate) return null;
 
-  const certCompany = (certificate.company || "AGE") as Company;
   const certInfo =
     COMPANIES_INFO[certCompany] || companyInfo || COMPANIES_INFO.AGE;
   const theme = THEMES[certCompany] || THEMES.AGE;
 
   const completedDate = new Date(
-    pFor(certificate.id)?.completedAt ?? Date.now(),
+    progressRecord?.completedAt ?? Date.now(),
   ).toLocaleDateString("th-TH", {
     year: "numeric",
     month: "long",
     day: "numeric",
   });
 
-  const certCode = `CERT-${certificate.id.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8)}-${user.name.charCodeAt(0)}${String(pFor(certificate.id)?.completedAt || Date.now()).slice(-4)}`;
+  const certCode = `CERT-${certificate.id.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8)}-${user.name.charCodeAt(0)}${String(progressRecord?.completedAt || Date.now()).slice(-4)}`;
 
   return (
     <div
@@ -361,44 +378,78 @@ export default function CertificateModal({
 
             {/* Official Elements: Signatures & Gold Seal */}
             <div className="relative z-10 w-full mt-6 sm:mt-8 pt-4 border-t border-slate-200/60">
-              <div className="grid grid-cols-3 items-end gap-2 sm:gap-4">
-                {/* Left: Course Instructor */}
-                <div className="text-center">
-                  <div className="h-10 sm:h-12 flex items-end justify-center">
-                    <span className="font-serif italic text-lg sm:text-2xl text-slate-800 tracking-wider font-semibold select-none leading-none">
-                      {certificate.instructor || "Academic Team"}
-                    </span>
+              {resolvedSignatory.includeSignatory ? (
+                <div className="grid grid-cols-3 items-end gap-2 sm:gap-4">
+                  {/* Left: Course Instructor */}
+                  <div className="text-center">
+                    <div className="h-14 sm:h-16 flex items-end justify-center">
+                      <span className="font-serif italic text-lg sm:text-2xl text-slate-800 tracking-wider font-semibold select-none leading-none pb-1">
+                        {certificate.instructor || "Academic Team"}
+                      </span>
+                    </div>
+                    <div className="border-b border-slate-400 w-28 sm:w-44 mx-auto my-1.5" />
+                    <p className="text-xs sm:text-sm font-bold text-slate-800 leading-tight">
+                      {certificate.instructor || "วิทยากรประจำหลักสูตร"}
+                    </p>
+                    <p className="text-[10px] sm:text-[11px] text-slate-500 leading-tight mt-0.5">
+                      Course Instructor & Specialist
+                    </p>
                   </div>
-                  <div className="border-b border-slate-400 w-28 sm:w-44 mx-auto my-1.5" />
-                  <p className="text-xs sm:text-sm font-bold text-slate-800 leading-tight">
-                    {certificate.instructor || "วิทยากรประจำหลักสูตร"}
-                  </p>
-                  <p className="text-[10px] sm:text-[11px] text-slate-500 leading-tight mt-0.5">
-                    Course Instructor & Specialist
-                  </p>
-                </div>
 
-                {/* Center: Gold Medallion Seal */}
-                <div className="flex justify-center -mb-2">
-                  <GoldSeal ribbonColor={theme.ribbonColor} />
-                </div>
-
-                {/* Right: Executive Director */}
-                <div className="text-center">
-                  <div className="h-10 sm:h-12 flex items-end justify-center">
-                    <span className="font-serif italic text-lg sm:text-2xl text-slate-800 tracking-wider font-semibold select-none leading-none">
-                      Charnchai A.
-                    </span>
+                  {/* Center: Gold Medallion Seal */}
+                  <div className="flex justify-center -mb-2">
+                    <GoldSeal ribbonColor={theme.ribbonColor} />
                   </div>
-                  <div className="border-b border-slate-400 w-28 sm:w-44 mx-auto my-1.5" />
-                  <p className="text-xs sm:text-sm font-bold text-slate-800 leading-tight">
-                    ผู้อำนวยการฝ่ายพัฒนาทรัพยากรบุคคล
-                  </p>
-                  <p className="text-[10px] sm:text-[11px] text-slate-500 leading-tight mt-0.5">
-                    Director of People & Culture
-                  </p>
+
+                  {/* Right: Authorized Signatory */}
+                  <div className="text-center">
+                    <div className="h-14 sm:h-16 flex items-end justify-center">
+                      {resolvedSignatory.signatureUrl && !sigImgError ? (
+                        <img
+                          src={resolvedSignatory.signatureUrl}
+                          alt={`ลายเซ็น ${resolvedSignatory.signatoryName || "ผู้รับรอง"}`}
+                          loading="eager"
+                          onError={() => setSigImgError(true)}
+                          className="max-h-14 sm:max-h-16 w-auto max-w-[180px] object-contain mx-auto select-none pointer-events-none"
+                        />
+                      ) : null}
+                    </div>
+                    <div className="border-b border-slate-400 w-28 sm:w-44 mx-auto my-1.5" />
+                    {resolvedSignatory.signatoryName && (
+                      <p className="text-xs sm:text-sm font-bold text-slate-800 leading-tight">
+                        {resolvedSignatory.signatoryName}
+                      </p>
+                    )}
+                    {resolvedSignatory.signatoryTitle && (
+                      <p className="text-[10px] sm:text-[11px] text-slate-500 leading-tight mt-0.5">
+                        {resolvedSignatory.signatoryTitle}
+                      </p>
+                    )}
+                  </div>
                 </div>
-              </div>
+              ) : (
+                /* กรณีไม่ได้เปิดใช้งานผู้รับรอง: ซ่อนบล็อกลายเซ็น/ชื่อ/ตำแหน่งทั้งหมด และจัดตราประทับกับวิทยากรให้สมดุลกึ่งกลาง */
+                <div className="flex flex-col sm:flex-row items-center justify-center gap-6 sm:gap-14 py-1">
+                  <div className="text-center">
+                    <div className="h-12 sm:h-14 flex items-end justify-center">
+                      <span className="font-serif italic text-lg sm:text-2xl text-slate-800 tracking-wider font-semibold select-none leading-none pb-1">
+                        {certificate.instructor || "Academic Team"}
+                      </span>
+                    </div>
+                    <div className="border-b border-slate-400 w-36 sm:w-48 mx-auto my-1.5" />
+                    <p className="text-xs sm:text-sm font-bold text-slate-800 leading-tight">
+                      {certificate.instructor || "วิทยากรประจำหลักสูตร"}
+                    </p>
+                    <p className="text-[10px] sm:text-[11px] text-slate-500 leading-tight mt-0.5">
+                      Course Instructor & Specialist
+                    </p>
+                  </div>
+
+                  <div className="flex justify-center">
+                    <GoldSeal ribbonColor={theme.ribbonColor} />
+                  </div>
+                </div>
+              )}
 
               {/* Bottom Official Citation Line */}
               <div className="text-center mt-5 sm:mt-6">

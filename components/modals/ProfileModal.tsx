@@ -1,6 +1,12 @@
 "use client";
 
-import { useState, useEffect, type FormEvent } from "react";
+import {
+  useState,
+  useEffect,
+  useRef,
+  type ChangeEvent,
+  type FormEvent,
+} from "react";
 import {
   User as UserIcon,
   Building2,
@@ -13,8 +19,26 @@ import {
   Check,
   Save,
   AlertCircle,
+  Camera,
+  Upload,
+  Trash2,
 } from "lucide-react";
-import { type PublicUser, type View, getRoleLabel } from "../../lib/types";
+import {
+  type PublicUser,
+  type View,
+  getRoleLabel,
+  normalizeAvatarSource,
+} from "../../lib/types";
+import UserAvatar from "../common/UserAvatar";
+
+const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
+const ALLOWED_AVATAR_MIME_TYPES = new Set([
+  "image/jpeg",
+  "image/jpg",
+  "image/png",
+  "image/webp",
+]);
+const ALLOWED_AVATAR_EXT_RE = /\.(jpg|jpeg|png|webp)$/i;
 
 export interface ProfileModalProps {
   isOpen: boolean;
@@ -29,13 +53,13 @@ export interface ProfileModalProps {
 
 type TabType = "edit" | "password";
 
-function getAuthHeaders(): Record<string, string> {
+function getAuthHeaders(includeJson = true): Record<string, string> {
   const token =
     typeof window !== "undefined"
       ? window.localStorage.getItem("aag_auth_token") || ""
       : "";
   return {
-    "Content-Type": "application/json",
+    ...(includeJson ? { "Content-Type": "application/json" } : {}),
     "bypass-tunnel-reminder": "true",
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
   };
@@ -67,10 +91,43 @@ export default function ProfileModal({
     text: string;
   } | null>(null);
 
+  // State สำหรับอัปโหลด / ลบรูปโปรไฟล์บนแบนเนอร์สีเขียว
+  const avatarInputRef = useRef<HTMLInputElement>(null);
+  const [selectedAvatarFile, setSelectedAvatarFile] = useState<File | null>(
+    null,
+  );
+  const [avatarPreviewUrl, setAvatarPreviewUrl] = useState<string | null>(null);
+  const [avatarUploading, setAvatarUploading] = useState(false);
+  const [avatarDeleting, setAvatarDeleting] = useState(false);
+  const [avatarMsg, setAvatarMsg] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
+
   // Sync user name
   useEffect(() => {
     setName(user.name || "");
   }, [user.name]);
+
+  // ล้าง Object URL ของรูปตัวอย่างเมื่อเปลี่ยนไฟล์หรือปิด Modal
+  useEffect(() => {
+    return () => {
+      if (avatarPreviewUrl) {
+        URL.revokeObjectURL(avatarPreviewUrl);
+      }
+    };
+  }, [avatarPreviewUrl]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setSelectedAvatarFile(null);
+      setAvatarPreviewUrl(null);
+      setAvatarMsg(null);
+      if (avatarInputRef.current) {
+        avatarInputRef.current.value = "";
+      }
+    }
+  }, [isOpen]);
 
   // Handle ESC key & lock body scroll while open
   useEffect(() => {
@@ -90,9 +147,131 @@ export default function ProfileModal({
   if (!isOpen) return null;
 
   const companyLabel = user.company || user.companyId || "";
-  const avatarInitials = user.name
-    ? user.name.trim().slice(0, 2).toUpperCase()
-    : "AG";
+  const currentAvatarUrl =
+    typeof user.avatarUrl === "string" ? user.avatarUrl.trim() : "";
+  const avatarBusy = avatarUploading || avatarDeleting;
+
+  function clearPendingAvatar() {
+    if (avatarPreviewUrl) {
+      URL.revokeObjectURL(avatarPreviewUrl);
+    }
+    setAvatarPreviewUrl(null);
+    setSelectedAvatarFile(null);
+    if (avatarInputRef.current) {
+      avatarInputRef.current.value = "";
+    }
+  }
+
+  function handleAvatarFileChange(e: ChangeEvent<HTMLInputElement>) {
+    setAvatarMsg(null);
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const validMime =
+      !file.type || ALLOWED_AVATAR_MIME_TYPES.has(file.type.toLowerCase());
+    const validExt = ALLOWED_AVATAR_EXT_RE.test(file.name);
+    if (!validMime || !validExt) {
+      setAvatarMsg({
+        type: "error",
+        text: "รองรับเฉพาะไฟล์รูปภาพ .jpg, .jpeg, .png และ .webp เท่านั้น",
+      });
+      if (avatarInputRef.current) avatarInputRef.current.value = "";
+      return;
+    }
+
+    if (file.size > MAX_AVATAR_BYTES) {
+      setAvatarMsg({
+        type: "error",
+        text: "ขนาดไฟล์รูปภาพต้องไม่เกิน 5MB กรุณาเลือกไฟล์ที่มีขนาดเล็กลง",
+      });
+      if (avatarInputRef.current) avatarInputRef.current.value = "";
+      return;
+    }
+
+    if (avatarPreviewUrl) {
+      URL.revokeObjectURL(avatarPreviewUrl);
+    }
+    setSelectedAvatarFile(file);
+    setAvatarPreviewUrl(URL.createObjectURL(file));
+  }
+
+  async function handleConfirmAvatarUpload() {
+    if (!selectedAvatarFile || avatarBusy) return;
+    setAvatarUploading(true);
+    setAvatarMsg(null);
+
+    try {
+      const formData = new FormData();
+      formData.append("avatar", selectedAvatarFile);
+
+      const res = await fetch("/api/user/avatar", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: getAuthHeaders(false),
+        body: formData,
+      });
+
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || "อัปโหลดรูปโปรไฟล์ไม่สำเร็จ");
+      }
+
+      const nextUrl = String(data.avatarUrl || "");
+      const nextSource = normalizeAvatarSource(data.avatarSource || "custom");
+      clearPendingAvatar();
+      setUser({ ...user, avatarUrl: nextUrl, avatarSource: nextSource });
+      setAvatarMsg({
+        type: "success",
+        text: "อัปเดตรูปโปรไฟล์เรียบร้อยแล้ว",
+      });
+    } catch (err: unknown) {
+      setAvatarMsg({
+        type: "error",
+        text:
+          err instanceof Error
+            ? err.message
+            : "เกิดข้อผิดพลาดในการอัปโหลดรูปโปรไฟล์",
+      });
+    } finally {
+      setAvatarUploading(false);
+    }
+  }
+
+  async function handleDeleteAvatar() {
+    if (!currentAvatarUrl || avatarBusy) return;
+    setAvatarDeleting(true);
+    setAvatarMsg(null);
+
+    try {
+      const res = await fetch("/api/user/avatar", {
+        method: "DELETE",
+        credentials: "same-origin",
+        headers: getAuthHeaders(false),
+      });
+
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || "ลบรูปโปรไฟล์ไม่สำเร็จ");
+      }
+
+      clearPendingAvatar();
+      setUser({ ...user, avatarUrl: "", avatarSource: "none" });
+      setAvatarMsg({
+        type: "success",
+        text: "ลบรูปโปรไฟล์เรียบร้อยแล้ว",
+      });
+    } catch (err: unknown) {
+      setAvatarMsg({
+        type: "error",
+        text:
+          err instanceof Error
+            ? err.message
+            : "เกิดข้อผิดพลาดในการลบรูปโปรไฟล์",
+      });
+    } finally {
+      setAvatarDeleting(false);
+    }
+  }
 
   // บันทึกแก้ไขชื่อ-นามสกุล (คง Logic เดิมทั้งหมด)
   async function handleUpdateProfile(e: FormEvent) {
@@ -184,7 +363,7 @@ export default function ProfileModal({
     >
       {/* 1. กรอบ Modal หลัก (Soft Canvas Container) */}
       <div
-        className="w-full max-w-lg bg-[#F4F6F8] rounded-3xl shadow-2xl border border-white/60 p-4 sm:p-5 space-y-3.5 relative my-auto max-h-[92vh] overflow-y-auto animate-in zoom-in-95 duration-150"
+        className="w-full max-w-[540px] bg-[#F4F6F8] rounded-3xl shadow-2xl border border-white/60 p-4 sm:p-5 space-y-3.5 relative my-auto max-h-[92vh] overflow-y-auto animate-in zoom-in-95 duration-150"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Minimal Top Bar */}
@@ -206,10 +385,19 @@ export default function ProfileModal({
         </div>
 
         {/* ================================================================
-            2. Bento Card ใบที่ 1: บัตรพนักงานดิจิทัล (Digital Corporate ID Card)
+            2. Bento Card ใบที่ 1: แบนเนอร์โปรไฟล์สีเขียว + อัปโหลด/ลบรูปในจุดเดียว
            ================================================================ */}
         <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-emerald-900 via-emerald-800 to-teal-900 p-5 text-white shadow-md">
-          {/* แสงฟุ้งตกแต่งมุมขวาบน */}
+          <input
+            ref={avatarInputRef}
+            type="file"
+            accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+            onChange={handleAvatarFileChange}
+            className="hidden"
+            aria-label="เลือกไฟล์รูปโปรไฟล์"
+          />
+
+          {/* แสงฟุ้งตกแต่ง */}
           <div
             aria-hidden="true"
             className="absolute -right-8 -top-8 w-32 h-32 rounded-full bg-emerald-400/20 blur-2xl pointer-events-none"
@@ -219,15 +407,56 @@ export default function ProfileModal({
             className="absolute -left-6 -bottom-10 w-28 h-28 rounded-full bg-teal-300/10 blur-2xl pointer-events-none"
           />
 
-          <div className="relative z-10 flex items-center justify-between gap-4">
-            {/* ฝั่งซ้าย: Avatar กระจกฝ้า + ชื่อ + อีเมล */}
-            <div className="flex items-center gap-3.5 min-w-0 flex-1">
-              <div className="w-14 h-14 rounded-2xl bg-white/15 backdrop-blur-md border border-white/25 text-white text-xl font-bold flex items-center justify-center shrink-0 select-none">
-                {avatarInitials}
-              </div>
+          <div className="relative z-10 flex flex-col sm:flex-row sm:items-start justify-between gap-3.5">
+            {/* ฝั่งซ้าย & ตรงกลาง: Avatar กดเปลี่ยนรูปได้ + ชื่อ/อีเมล + ปุ่มอัปโหลด/ลบรูป */}
+            <div className="flex items-start gap-3.5 min-w-0 flex-1">
+              <button
+                type="button"
+                disabled={avatarBusy}
+                onClick={() => avatarInputRef.current?.click()}
+                title="คลิกเพื่อเปลี่ยนรูปโปรไฟล์"
+                aria-label="คลิกเพื่อเปลี่ยนรูปโปรไฟล์"
+                className="relative group shrink-0 rounded-full cursor-pointer focus:outline-none focus:ring-2 focus:ring-white/60 disabled:opacity-60 disabled:cursor-not-allowed"
+              >
+                {avatarPreviewUrl ? (
+                  <img
+                    src={avatarPreviewUrl}
+                    alt="ตัวอย่างรูปโปรไฟล์ใหม่"
+                    className="w-16 h-16 rounded-full object-cover border-2 border-emerald-300 shadow-sm block"
+                  />
+                ) : (
+                  <UserAvatar
+                    src={currentAvatarUrl}
+                    name={user.name}
+                    initialsLength={2}
+                    className="w-16 h-16 bg-white/15 backdrop-blur-md border-2 border-white/30 text-white text-xl font-bold shadow-xs"
+                  />
+                )}
+
+                {/* Hover overlay */}
+                <span
+                  aria-hidden="true"
+                  className="absolute inset-0 rounded-full bg-slate-950/45 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white"
+                >
+                  {avatarUploading ? (
+                    <Loader2 size={18} className="animate-spin" />
+                  ) : (
+                    <Camera size={18} />
+                  )}
+                </span>
+
+                {/* Camera badge มุมขวาล่าง */}
+                <span
+                  aria-hidden="true"
+                  className="absolute -bottom-0.5 -right-0.5 w-6 h-6 rounded-full bg-emerald-600 group-hover:bg-emerald-500 text-white border-2 border-emerald-900 shadow-sm flex items-center justify-center transition-colors"
+                >
+                  <Camera size={12} />
+                </span>
+              </button>
+
               <div className="min-w-0 flex-1">
                 <p
-                  className="text-lg font-bold tracking-tight truncate m-0 leading-snug"
+                  className="text-base sm:text-lg font-bold tracking-tight truncate m-0 leading-snug"
                   title={user.name}
                 >
                   {user.name}
@@ -238,11 +467,85 @@ export default function ProfileModal({
                 >
                   {user.email}
                 </p>
+
+                {/* ปุ่มอัปโหลด / ยืนยัน / ลบรูป แบบโปร่งแสงเข้ากับพื้นหลังสีเขียว */}
+                <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                  {avatarPreviewUrl ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={avatarBusy}
+                        onClick={() => void handleConfirmAvatarUpload()}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-white border border-emerald-300/40 text-xs font-semibold shadow-2xs transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        {avatarUploading ? (
+                          <>
+                            <Loader2 size={12} className="animate-spin shrink-0" />
+                            <span>กำลังอัปโหลด...</span>
+                          </>
+                        ) : (
+                          <>
+                            <Check size={12} className="shrink-0" />
+                            <span>บันทึกรูปนี้</span>
+                          </>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={avatarBusy}
+                        onClick={clearPendingAvatar}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-white border border-white/25 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        <X size={12} className="shrink-0" />
+                        <span>ยกเลิก</span>
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        disabled={avatarBusy}
+                        onClick={() => avatarInputRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-white border border-white/25 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        <Upload size={12} className="shrink-0" />
+                        <span>
+                          {currentAvatarUrl ? "เปลี่ยนรูป" : "อัปโหลดรูปโปรไฟล์"}
+                        </span>
+                      </button>
+
+                      {currentAvatarUrl && (
+                        <button
+                          type="button"
+                          disabled={avatarBusy}
+                          onClick={() => void handleDeleteAvatar()}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/35 text-rose-100 border border-rose-300/30 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50"
+                        >
+                          {avatarDeleting ? (
+                            <>
+                              <Loader2 size={12} className="animate-spin shrink-0" />
+                              <span>กำลังลบ...</span>
+                            </>
+                          ) : (
+                            <>
+                              <Trash2 size={12} className="shrink-0" />
+                              <span>ลบรูป</span>
+                            </>
+                          )}
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
+
+                <p className="text-[11px] text-white/75 mt-1.5 m-0">
+                  รองรับ JPG, PNG, WebP ไม่เกิน 5MB
+                </p>
               </div>
             </div>
 
-            {/* ฝั่งขวา: ป้ายบริษัทและสิทธิ์แบบ Glass Pill เรียงแนวตั้งชิดขวา */}
-            <div className="flex flex-col items-end gap-1.5 shrink-0">
+            {/* ฝั่งขวา: ป้ายบริษัทและสิทธิ์แบบ Glass Pill (Responsive ไม่เบียดกัน) */}
+            <div className="flex flex-row flex-wrap sm:flex-col items-center sm:items-end gap-1.5 shrink-0">
               {companyLabel && (
                 <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/15 backdrop-blur-md border border-white/20 text-[11px] font-semibold text-white whitespace-nowrap">
                   <Building2 size={11} className="text-emerald-200 shrink-0" />
@@ -255,6 +558,24 @@ export default function ProfileModal({
               </span>
             </div>
           </div>
+
+          {avatarMsg && (
+            <div
+              role="status"
+              className={`relative z-10 mt-3 px-3 py-2 rounded-xl text-xs font-medium flex items-center gap-2 border ${
+                avatarMsg.type === "success"
+                  ? "bg-emerald-500/20 text-emerald-50 border-emerald-300/30"
+                  : "bg-rose-500/25 text-rose-50 border-rose-300/40"
+              }`}
+            >
+              {avatarMsg.type === "success" ? (
+                <Check size={14} className="text-emerald-200 shrink-0" />
+              ) : (
+                <AlertCircle size={14} className="text-rose-200 shrink-0" />
+              )}
+              <span>{avatarMsg.text}</span>
+            </div>
+          )}
         </div>
 
         {/* ================================================================

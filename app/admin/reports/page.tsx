@@ -55,6 +55,7 @@ import Sidebar, { type NavItem } from "../../../components/layout/Sidebar";
 import FullScreenLoader from "../../../components/common/FullScreenLoader";
 import AccessDeniedState from "../../../components/common/AccessDeniedState";
 import ProfileModal from "../../../components/modals/ProfileModal";
+import UserAvatar from "../../../components/common/UserAvatar";
 import { hasAnyAdminPermission, hasPermission } from "../../../lib/permissions";
 
 const AUTH_TOKEN_STORAGE_KEY = "aag_auth_token";
@@ -1352,6 +1353,7 @@ function AdminReportsContent({
           fallback={fallback}
           navigate={handleNavigate}
           openProfileModal={() => setProfileModalOpen(true)}
+          onLogout={handleLogout}
           isCollapsed={isSidebarCollapsed}
         />
 
@@ -2091,7 +2093,7 @@ function AdminReportsContent({
                           onClick={toggleExpandAll}
                           className="hidden sm:inline-flex items-center text-[11px] font-semibold text-emerald-700 hover:text-emerald-900 underline underline-offset-2 cursor-pointer ml-2"
                         >
-                          {allExpanded ? "พับรายการทั้งหมด" : "คลี่ดูรายคอร์สทั้งหมด"}
+                          {allExpanded ? "ซ่อนรายการ" : "แสดงข้อมูลทั้งหมด"}
                         </button>
                       )}
                     </div>
@@ -2274,7 +2276,7 @@ function AdminReportsContent({
                             </th>
                             <th
                               className="!py-3 !px-2 w-9"
-                              aria-label="คลี่รายละเอียด"
+                              aria-label="แสดงหรือซ่อนรายละเอียด"
                             />
                             <th className="!py-3 !px-3 !text-xs !font-semibold !text-slate-500 uppercase tracking-wider whitespace-nowrap">
                               <button
@@ -2382,9 +2384,12 @@ function AdminReportsContent({
 
                                   <td className="!py-3 !px-3 align-middle">
                                     <div className="flex items-center gap-2.5 min-w-0">
-                                      <span className="w-8 h-8 rounded-full bg-emerald-100/80 text-emerald-800 text-xs font-bold flex items-center justify-center shrink-0">
-                                        {emp.fullName.charAt(0).toUpperCase()}
-                                      </span>
+                                      <UserAvatar
+                                        src={emp.avatarUrl}
+                                        name={emp.fullName}
+                                        initialsLength={1}
+                                        className="w-8 h-8 bg-emerald-100/80 text-emerald-800 text-xs font-bold"
+                                      />
                                       <div className="min-w-0">
                                         <div className="flex items-center gap-1.5 flex-wrap">
                                           <span className="font-semibold text-slate-900 text-sm truncate max-w-[200px]">
@@ -2592,11 +2597,17 @@ function AdminReportsContent({
                                       <ChevronRight size={14} />
                                     )}
                                   </span>
-                                  <div className="min-w-0">
-                                    <div className="flex items-center gap-1.5 flex-wrap">
-                                      <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-mono text-[10px] font-semibold">
-                                        {emp.empId}
-                                      </span>
+                                    <UserAvatar
+                                      src={emp.avatarUrl}
+                                      name={emp.fullName}
+                                      initialsLength={1}
+                                      className="w-8 h-8 bg-emerald-100/80 text-emerald-800 text-xs font-bold shrink-0"
+                                    />
+                                    <div className="min-w-0">
+                                      <div className="flex items-center gap-1.5 flex-wrap">
+                                        <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-mono text-[10px] font-semibold">
+                                          {emp.empId}
+                                        </span>
                                       <span className="font-semibold text-sm text-slate-900 truncate">
                                         {emp.fullName}
                                       </span>
@@ -2782,9 +2793,12 @@ function AdminReportsContent({
                                 </td>
                                 <td className="!py-3 !px-3 align-middle">
                                   <div className="flex items-center gap-2.5 min-w-0">
-                                    <span className="w-8 h-8 rounded-full bg-emerald-100/80 text-emerald-800 text-xs font-bold flex items-center justify-center shrink-0">
-                                      {row.fullName.charAt(0).toUpperCase()}
-                                    </span>
+                                    <UserAvatar
+                                      src={row.avatarUrl}
+                                      name={row.fullName}
+                                      initialsLength={1}
+                                      className="w-8 h-8 bg-emerald-100/80 text-emerald-800 text-xs font-bold"
+                                    />
                                     <div className="min-w-0">
                                       <div className="flex items-center gap-1.5 flex-wrap">
                                         <span className="font-semibold text-slate-900 text-sm truncate max-w-[180px]">
@@ -2878,9 +2892,12 @@ function AdminReportsContent({
                                     `เลือก ${row.fullName}`,
                                   )}
                                 </div>
-                                <span className="w-8 h-8 rounded-full bg-emerald-100/80 text-emerald-800 text-xs font-bold flex items-center justify-center shrink-0">
-                                  {row.fullName.charAt(0).toUpperCase()}
-                                </span>
+                                <UserAvatar
+                                  src={row.avatarUrl}
+                                  name={row.fullName}
+                                  initialsLength={1}
+                                  className="w-8 h-8 bg-emerald-100/80 text-emerald-800 text-xs font-bold"
+                                />
                                 <div className="min-w-0">
                                   <div className="flex items-center gap-1.5 flex-wrap">
                                     <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-mono text-[10px] font-semibold">

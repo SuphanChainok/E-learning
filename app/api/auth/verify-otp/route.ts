@@ -2,10 +2,16 @@ import { NextResponse, type NextRequest } from "next/server";
 import {
   userBy,
   verifyAndConsumeOtp,
+  recordUserLastLogin,
   throttle,
 } from "../../../../lib/store.ts";
 import { signSession } from "../../../../lib/security.ts";
-import { normalizeRole } from "../../../../lib/types.ts";
+import {
+  normalizeAvatarSource,
+  normalizeRole,
+  getUserPrimaryCompany,
+  hasSelectedCompany,
+} from "../../../../lib/types.ts";
 import { getEffectivePermissions } from "../../../../lib/permissions.ts";
 
 export const runtime = "nodejs";
@@ -48,25 +54,45 @@ export async function POST(req: NextRequest) {
         { status: 404, headers: { "Cache-Control": "no-store" } },
       );
     }
+    if (account.isActive === false) {
+      return NextResponse.json(
+        {
+          error:
+            "บัญชีผู้ใช้งานนี้ถูกปิดการใช้งานชั่วคราว กรุณาติดต่อผู้ดูแลระบบ",
+        },
+        { status: 403, headers: { "Cache-Control": "no-store" } },
+      );
+    }
 
+    await recordUserLastLogin(account.id);
     const normalizedRole = normalizeRole(account.role);
     const safeUser = {
       id: account.id,
+      ...(account.username ? { username: account.username } : {}),
       name: account.name,
-      email: account.email,
+      email: account.email || "",
+      avatarUrl: typeof account.avatarUrl === "string" ? account.avatarUrl : "",
+      avatarSource: normalizeAvatarSource(account.avatarSource),
       role: normalizedRole,
       company: account.company,
+      companyId: account.companyId,
       allowedCompanies: account.allowedCompanies,
       assignedCourses: account.assignedCourses,
       permissions: getEffectivePermissions(account),
     };
 
-    const token = signSession(account.id, normalizedRole);
+    const userPrimaryCompany = getUserPrimaryCompany(account);
+    const token = signSession(
+      account.id,
+      normalizedRole,
+      userPrimaryCompany || null,
+    );
     const response = NextResponse.json(
       {
         ok: true,
         token,
         user: safeUser,
+        needsOnboarding: !hasSelectedCompany(account),
       },
       { status: 200, headers: { "Cache-Control": "no-store" } },
     );

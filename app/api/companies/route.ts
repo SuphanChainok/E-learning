@@ -7,6 +7,11 @@ import {
   resolveCourseCompany,
 } from "../../../lib/types.ts";
 import { hasPermission } from "../../../lib/permissions.ts";
+import {
+  BUILTIN_COMPANY_IDS,
+  cascadeDeleteCompany,
+} from "../../../lib/company-service.ts";
+import { isValidSignatureUrl } from "../../../lib/signature.ts";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -23,6 +28,9 @@ export interface CompanyData {
   bgActive?: string;
   themeColor?: string;
   primaryColor?: string;
+  certificateSignatoryName?: string;
+  certificateSignatoryTitle?: string;
+  certificateSignatureUrl?: string;
   createdAt?: string;
 }
 
@@ -152,6 +160,18 @@ export async function GET(req: NextRequest) {
               bgActive: doc.bgActive || "bg-emerald-50/40",
               themeColor: doc.themeColor || "emerald",
               primaryColor: doc.primaryColor || "#005B36",
+              certificateSignatoryName:
+                typeof doc.certificateSignatoryName === "string"
+                  ? doc.certificateSignatoryName.trim()
+                  : "",
+              certificateSignatoryTitle:
+                typeof doc.certificateSignatoryTitle === "string"
+                  ? doc.certificateSignatoryTitle.trim()
+                  : "",
+              certificateSignatureUrl:
+                typeof doc.certificateSignatureUrl === "string"
+                  ? doc.certificateSignatureUrl.trim()
+                  : "",
               createdAt: doc.createdAt || new Date().toISOString(),
             };
           });
@@ -165,13 +185,21 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    // รวม default กับ custom
-    const existingIds = new Set(DEFAULT_COMPANIES.map((c) => c.id));
-    const memoryCustom = (globals.aagCompanies || []).filter((c) => !existingIds.has(c.id));
-    const all = [...DEFAULT_COMPANIES];
+    // รวม default กับข้อมูลจาก MongoDB/Memory (หากมีการแก้ไขบริษัทตั้งต้น ให้ merge ค่าใหม่ทับ)
+    const all: CompanyData[] = DEFAULT_COMPANIES.map((c) => ({ ...c }));
+    const memoryAll = globals.aagCompanies || [];
+    const overrideSources = demo
+      ? [...memoryAll]
+      : [...memoryAll, ...customCompanies];
 
-    for (const c of [...customCompanies, ...memoryCustom]) {
-      if (!all.some((item) => item.id === c.id)) {
+    for (const c of overrideSources) {
+      const normId = normalizeCompanyCode(c.id);
+      const existingIdx = all.findIndex(
+        (item) => normalizeCompanyCode(item.id) === normId,
+      );
+      if (existingIdx >= 0) {
+        all[existingIdx] = { ...all[existingIdx], ...c };
+      } else {
         all.push(c);
       }
     }
@@ -239,6 +267,24 @@ export async function POST(req: NextRequest) {
     const logo = typeof body.logo === "string" ? body.logo.trim() : "";
     const banner = typeof body.banner === "string" ? body.banner.trim() : "";
     const themeColor = body.themeColor || "emerald";
+    const certificateSignatoryName =
+      typeof body.certificateSignatoryName === "string"
+        ? body.certificateSignatoryName.trim().slice(0, 150)
+        : "";
+    const certificateSignatoryTitle =
+      typeof body.certificateSignatoryTitle === "string"
+        ? body.certificateSignatoryTitle.trim().slice(0, 150)
+        : "";
+    const certificateSignatureUrl =
+      typeof body.certificateSignatureUrl === "string"
+        ? body.certificateSignatureUrl.trim()
+        : "";
+    if (certificateSignatureUrl && !isValidSignatureUrl(certificateSignatureUrl)) {
+      return NextResponse.json(
+        { error: "URL รูปลายเซ็นไม่ถูกต้อง" },
+        { status: 400 },
+      );
+    }
 
     if (!rawId) {
       return NextResponse.json({ error: "กรุณาระบุรหัสย่อบริษัท (Company Code)" }, { status: 400 });
@@ -277,6 +323,9 @@ export async function POST(req: NextRequest) {
       bgActive: bgActiveMap[themeColor] || bgActiveMap.emerald,
       themeColor,
       primaryColor: themeColor === "amber" ? "#D97706" : themeColor === "blue" ? "#0284C7" : themeColor === "purple" ? "#7C3AED" : "#005B36",
+      certificateSignatoryName,
+      certificateSignatoryTitle,
+      certificateSignatureUrl,
       createdAt: new Date().toISOString(),
     };
 
@@ -345,6 +394,24 @@ export async function PUT(req: NextRequest) {
     const logo = typeof body.logo === "string" ? body.logo.trim() : "";
     const banner = typeof body.banner === "string" ? body.banner.trim() : "";
     const themeColor = body.themeColor || "emerald";
+    const certificateSignatoryName =
+      typeof body.certificateSignatoryName === "string"
+        ? body.certificateSignatoryName.trim().slice(0, 150)
+        : "";
+    const certificateSignatoryTitle =
+      typeof body.certificateSignatoryTitle === "string"
+        ? body.certificateSignatoryTitle.trim().slice(0, 150)
+        : "";
+    const certificateSignatureUrl =
+      typeof body.certificateSignatureUrl === "string"
+        ? body.certificateSignatureUrl.trim()
+        : "";
+    if (certificateSignatureUrl && !isValidSignatureUrl(certificateSignatureUrl)) {
+      return NextResponse.json(
+        { error: "URL รูปลายเซ็นไม่ถูกต้อง" },
+        { status: 400 },
+      );
+    }
 
     if (!id || !name) {
       return NextResponse.json({ error: "กรุณาระบุรหัสและชื่อบริษัท" }, { status: 400 });
@@ -381,6 +448,15 @@ export async function PUT(req: NextRequest) {
       bgActive: bgActiveMap[themeColor] || bgActiveMap.emerald,
       themeColor,
       primaryColor: themeColor === "amber" ? "#D97706" : themeColor === "blue" ? "#0284C7" : themeColor === "purple" ? "#7C3AED" : "#005B36",
+      ...(body.certificateSignatoryName !== undefined
+        ? { certificateSignatoryName }
+        : {}),
+      ...(body.certificateSignatoryTitle !== undefined
+        ? { certificateSignatoryTitle }
+        : {}),
+      ...(body.certificateSignatureUrl !== undefined
+        ? { certificateSignatureUrl }
+        : {}),
     };
 
     // อัปเดต Memory
@@ -415,18 +491,22 @@ export async function PUT(req: NextRequest) {
   }
 }
 
-// DELETE: Admin ลบบริษัท
+// DELETE: Admin ลบบริษัทแบบ Cascade Delete (ลบข้อมูลใน MongoDB + เคลียร์ User + ลบไฟล์สื่อบนดิสก์)
 export async function DELETE(req: NextRequest) {
   try {
-    const sessionCookie = req.cookies.get("aag_session")?.value;
-    if (!sessionCookie) {
-      return NextResponse.json({ error: "กรุณาเข้าสู่ระบบก่อน" }, { status: 401 });
+    const cookieToken = req.cookies.get("aag_session")?.value || "";
+    const authHeader = req.headers.get("authorization") || "";
+    const bearerToken = authHeader.toLowerCase().startsWith("bearer ")
+      ? authHeader.slice(7).trim()
+      : "";
+    const session = readSessionPayload(cookieToken || bearerToken);
+    if (!session?.id) {
+      return NextResponse.json(
+        { error: "กรุณาเข้าสู่ระบบก่อน" },
+        { status: 401, headers: { "Cache-Control": "no-store" } },
+      );
     }
 
-    const session = readSessionPayload(sessionCookie);
-    if (!session?.id) {
-      return NextResponse.json({ error: "เซสชันไม่ถูกต้อง" }, { status: 401 });
-    }
     const currentUser = await userBy("id", session.id);
     if (
       !hasPermission(
@@ -434,42 +514,43 @@ export async function DELETE(req: NextRequest) {
         "manage_companies",
       )
     ) {
-      return NextResponse.json({ error: "คุณยังไม่ได้รับสิทธิ์ในการลบบริษัท" }, { status: 403 });
+      return NextResponse.json(
+        { error: "คุณยังไม่ได้รับสิทธิ์ในการลบบริษัท" },
+        { status: 403, headers: { "Cache-Control": "no-store" } },
+      );
     }
 
     const { searchParams } = new URL(req.url);
-    const id = (searchParams.get("id") || "").trim().toUpperCase();
+    const id = normalizeCompanyCode(searchParams.get("id") || "");
 
     if (!id) {
-      return NextResponse.json({ error: "กรุณาระบุรหัสบริษัทที่ต้องการลบ" }, { status: 400 });
+      return NextResponse.json(
+        { error: "กรุณาระบุรหัสบริษัทที่ต้องการลบ" },
+        { status: 400, headers: { "Cache-Control": "no-store" } },
+      );
     }
 
     // ห้ามลบบริษัทตั้งต้นของระบบ
-    if (["AGE", "ABM", "AAG+"].includes(id)) {
-      return NextResponse.json({ error: "ไม่สามารถลบบริษัทหลักของระบบได้" }, { status: 400 });
+    if (BUILTIN_COMPANY_IDS.has(id)) {
+      return NextResponse.json(
+        { error: "ไม่สามารถลบบริษัทหลักของระบบได้" },
+        { status: 400, headers: { "Cache-Control": "no-store" } },
+      );
     }
 
-    // ลบจาก Memory
-    if (globals.aagCompanies) {
-      globals.aagCompanies = globals.aagCompanies.filter((c) => c.id !== id);
-    }
-
-    // ลบจาก MongoDB
-    if (!demo) {
-      try {
-        const db = await database();
-        await db.collection("companies").deleteOne({ id });
-      } catch (err) {
-        console.warn("MongoDB delete company fallback:", err);
-      }
-    }
-
+    const summary = await cascadeDeleteCompany(id);
     invalidateCompaniesCache();
-    return NextResponse.json({ ok: true, deletedId: id });
+    return NextResponse.json(
+      { ok: true, deletedId: summary.deletedId, summary },
+      { status: 200, headers: { "Cache-Control": "no-store" } },
+    );
   } catch (err: unknown) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "เกิดข้อผิดพลาดในการลบบริษัท" },
-      { status: 500 },
+      {
+        error:
+          err instanceof Error ? err.message : "เกิดข้อผิดพลาดในการลบบริษัท",
+      },
+      { status: 500, headers: { "Cache-Control": "no-store" } },
     );
   }
 }

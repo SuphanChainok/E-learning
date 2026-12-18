@@ -19,6 +19,7 @@ import {
   AlertCircle,
   ArrowRight,
   User as UserIcon,
+  LogOut,
 } from "lucide-react";
 import {
   type PublicUser,
@@ -37,6 +38,7 @@ import NotificationMenu from "./NotificationMenu";
 import ManualModal from "../modals/ManualModal";
 import RoleFlowModal from "../modals/RoleFlowModal";
 import PermissionsFlowModal from "../modals/PermissionsFlowModal";
+import UserAvatar from "../common/UserAvatar";
 
 export interface DynamicCompanyItem {
   id: string;
@@ -63,6 +65,7 @@ export interface NavbarProps {
   fallback: boolean;
   navigate?: (v: View) => void;
   openProfileModal?: () => void;
+  onLogout?: () => void | Promise<void>;
   isCollapsed?: boolean;
 }
 
@@ -77,6 +80,7 @@ export default function Navbar({
   fallback,
   navigate,
   openProfileModal,
+  onLogout,
   isCollapsed,
 }: NavbarProps) {
   const pathname = usePathname() || "/";
@@ -725,30 +729,36 @@ export default function Navbar({
             className={
               "avatar small flex-shrink-0 role-" +
               roleKey +
-              " hover:opacity-90 hover:scale-105 transition-transform flex items-center justify-center text-decoration-none cursor-pointer border-0 p-0 " +
+              " hover:opacity-90 hover:scale-105 transition-transform flex items-center justify-center text-decoration-none cursor-pointer border-0 p-0 overflow-hidden " +
               (profileDropdownOpen ? "ring-2 ring-emerald-500/30" : "")
             }
           >
-            {user.name.charAt(0).toUpperCase()}
+            <UserAvatar
+              src={user.avatarUrl}
+              name={user.name}
+              initialsLength={1}
+              className="w-full h-full bg-transparent text-inherit text-xs font-bold"
+            />
           </button>
 
           {profileDropdownOpen && (
             <div
-              className="fixed right-3 top-[60px] w-[88vw] max-w-[300px] mt-2 sm:absolute sm:right-0 sm:top-full sm:w-72 sm:max-w-none sm:mt-2 z-50 bg-white shadow-2xl border border-slate-100 rounded-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150"
+              className="fixed right-3 top-[60px] w-[88vw] max-w-[300px] mt-2 sm:absolute sm:right-0 sm:top-full sm:w-72 sm:max-w-none sm:mt-2 z-50 bg-white shadow-lg border border-slate-200/80 rounded-xl overflow-hidden animate-in fade-in zoom-in-95 duration-150"
               role="menu"
             >
-              {/* ส่วนข้อมูลผู้ใช้ + ป้าย Role Badge */}
-              <div className="p-3.5 bg-gradient-to-br from-slate-50 via-white to-emerald-50/30 border-b border-slate-100">
+              {/* ส่วนหัว: ข้อมูลผู้ใช้ + อีเมล + ป้าย Role Badge */}
+              <div className="p-3.5 bg-gradient-to-br from-slate-50 via-white to-emerald-50/40 border-b border-slate-100">
                 <div className="flex items-start gap-3">
-                  <div
+                  <UserAvatar
+                    src={user.avatarUrl}
+                    name={user.name}
+                    initialsLength={1}
                     className={
                       "avatar small flex-shrink-0 role-" +
                       roleKey +
-                      " flex items-center justify-center shadow-xs"
+                      " shadow-xs"
                     }
-                  >
-                    {user.name.charAt(0).toUpperCase()}
-                  </div>
+                  />
                   <div className="min-w-0 flex-1">
                     <p
                       className="text-sm font-bold text-slate-900 truncate m-0 leading-snug"
@@ -756,12 +766,14 @@ export default function Navbar({
                     >
                       {user.name}
                     </p>
-                    <p
-                      className="text-xs text-slate-500 truncate m-0 mt-0.5"
-                      title={user.email}
-                    >
-                      {user.email}
-                    </p>
+                    {user.email && (
+                      <p
+                        className="text-xs text-slate-500 truncate m-0 mt-0.5"
+                        title={user.email}
+                      >
+                        {user.email}
+                      </p>
+                    )}
 
                     {/* ป้ายแสดงบทบาท (Role Badge) และสังกัดบริษัท */}
                     <div className="mt-2 flex flex-wrap items-center gap-1.5">
@@ -783,7 +795,7 @@ export default function Navbar({
                 </div>
               </div>
 
-              {/* ปุ่มเปิดหน้าต่างตั้งค่าโปรไฟล์และเปลี่ยนรหัสผ่าน */}
+              {/* รายการเมนูใน Profile Dropdown */}
               <div className="p-1.5 bg-white">
                 <button
                   type="button"
@@ -798,7 +810,7 @@ export default function Navbar({
                       window.location.href = "/profile";
                     }
                   }}
-                  className="w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl hover:bg-emerald-50/70 text-slate-700 hover:text-emerald-900 text-xs font-bold transition-colors cursor-pointer group"
+                  className="w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-lg hover:bg-emerald-50/80 text-slate-700 hover:text-emerald-900 text-xs font-semibold transition-colors cursor-pointer group"
                 >
                   <span className="inline-flex items-center gap-2">
                     <UserIcon
@@ -811,6 +823,41 @@ export default function Navbar({
                     size={15}
                     className="text-slate-400 group-hover:text-emerald-700 group-hover:translate-x-0.5 transition-all shrink-0"
                   />
+                </button>
+
+                <div className="my-1 border-t border-slate-100" />
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={async () => {
+                    setProfileDropdownOpen(false);
+                    if (onLogout) {
+                      await onLogout();
+                      return;
+                    }
+                    try {
+                      if (typeof window !== "undefined") {
+                        window.localStorage.removeItem("aag_auth_token");
+                      }
+                      await fetch("/api/auth/logout", {
+                        method: "POST",
+                        credentials: "same-origin",
+                        headers: { "bypass-tunnel-reminder": "true" },
+                      });
+                    } finally {
+                      if (typeof window !== "undefined") {
+                        window.location.href = "/";
+                      }
+                    }
+                  }}
+                  className="w-full flex items-center gap-2 px-3 py-2.5 rounded-lg text-red-600 hover:bg-red-50 hover:text-red-700 text-xs font-semibold transition-colors cursor-pointer group"
+                >
+                  <LogOut
+                    size={15}
+                    className="text-red-500 group-hover:text-red-600 shrink-0"
+                  />
+                  <span>ออกจากระบบ</span>
                 </button>
               </div>
             </div>

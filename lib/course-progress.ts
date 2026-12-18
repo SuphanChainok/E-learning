@@ -1,4 +1,5 @@
 import type { Progress, PublicCourse } from "./types";
+import { isGoogleDriveVideoUrl } from "./video-url.ts";
 
 // Text-era completion flags must not complete a newly attached video.
 // Stored history stays intact; API responses describe the current lessons.
@@ -9,8 +10,18 @@ export function normalizeProgress(
   const completed = course.lessons
     .filter((lesson) => {
       const isVideoLesson = lesson.type !== "pdf" && Boolean(lesson.videoUrl);
+      const isGoogleDriveLesson =
+        isVideoLesson && isGoogleDriveVideoUrl(lesson.videoUrl);
       const isPdfLesson =
         lesson.type === "pdf" || (!lesson.videoUrl && Boolean(lesson.pdfUrl));
+      if (isGoogleDriveLesson) {
+        return (
+          progress.completed.includes(lesson.id) ||
+          (progress.videoProgress?.find((video) => video.lessonId === lesson.id)
+            ?.maxWatchedTime ?? 0) >=
+            (lesson.videoDurationSeconds ?? lesson.minutes * 60)
+        );
+      }
       if (isVideoLesson) {
         return (
           (progress.videoProgress?.find((video) => video.lessonId === lesson.id)
@@ -20,11 +31,14 @@ export function normalizeProgress(
       }
       if (isPdfLesson) {
         const pdf = progress.pdfProgress?.find((p) => p.lessonId === lesson.id);
-        return (
-          progress.completed.includes(lesson.id) ||
-          pdf?.completed === true ||
-          (pdf?.progressPercent ?? 0) >= 100
-        );
+        if (pdf) {
+          return (
+            pdf.completed === true &&
+            pdf.totalPages > 0 &&
+            pdf.completedPages.length >= pdf.totalPages
+          );
+        }
+        return progress.completed.includes(lesson.id);
       }
       return progress.completed.includes(lesson.id);
     })
@@ -45,6 +59,8 @@ export function courseProgress(course: PublicCourse, progress?: Progress) {
   let complete = course.lessons.length > 0;
   for (const lesson of course.lessons) {
     const isVideoLesson = lesson.type !== "pdf" && Boolean(lesson.videoUrl);
+    const isGoogleDriveLesson =
+      isVideoLesson && isGoogleDriveVideoUrl(lesson.videoUrl);
     const isPdfLesson =
       lesson.type === "pdf" || (!lesson.videoUrl && Boolean(lesson.pdfUrl));
     const duration = isVideoLesson
@@ -54,13 +70,18 @@ export function courseProgress(course: PublicCourse, progress?: Progress) {
       (v) => v.lessonId === lesson.id,
     );
     const pdf = progress?.pdfProgress?.find((p) => p.lessonId === lesson.id);
-    const done = isVideoLesson
-      ? (video?.maxWatchedTime ?? 0) >= duration
-      : isPdfLesson
-        ? progress?.completed.includes(lesson.id) === true ||
-          pdf?.completed === true ||
-          (pdf?.progressPercent ?? 0) >= 100
-        : progress?.completed.includes(lesson.id) === true;
+    const done = isGoogleDriveLesson
+      ? progress?.completed.includes(lesson.id) === true ||
+        (video?.maxWatchedTime ?? 0) >= duration
+      : isVideoLesson
+        ? (video?.maxWatchedTime ?? 0) >= duration
+        : isPdfLesson
+          ? pdf
+            ? pdf.completed === true &&
+              pdf.totalPages > 0 &&
+              pdf.completedPages.length >= pdf.totalPages
+            : progress?.completed.includes(lesson.id) === true
+          : progress?.completed.includes(lesson.id) === true;
     total += duration;
     watched += done
       ? duration

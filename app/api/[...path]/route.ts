@@ -7,10 +7,14 @@ import {
   COURSE_CATEGORIES,
   normalizeRole,
   normalizeCompanyCode,
+  getUserPrimaryCompany,
+  hasSelectedCompany,
   getRoleLabel,
   canManageCourses,
   isAdminRole,
   resolveCourseCompany,
+  resolveCoursePassingScore,
+  resolveCertificateSignatory,
 } from "../../../lib/types.ts";
 import {
   createNotification,
@@ -26,22 +30,32 @@ import {
 import { NextResponse, type NextRequest } from "next/server";
 import { randomUUID } from "node:crypto";
 import { writeFile, mkdir } from "node:fs/promises";
+import { createWriteStream } from "node:fs";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { join } from "node:path";
 import {
   allCourses,
   courseById,
   userBy,
+  findUserForLogin,
   addUser,
   syncMicrosoftLoginUser,
   getProgress,
   saveProgress,
+  getCompanySignatoryDefaults,
   saveVideoProgress,
   savePdfProgress,
   mutateCourse,
   updateUserRole,
   updateUserCourses,
+  updateUserAvatar,
+  updateUserAvatarSyncState,
   deleteUser,
   report,
+  evaluateUserDeletionEligibility,
+  hasConfiguredPassword,
   throttle,
   demo,
   fallbackMode,
@@ -49,22 +63,42 @@ import {
   activateDemoFallback,
   dbLastError,
   createPasswordResetToken,
+  recordUserLastEmailSent,
+  recordUserLastLogin,
 } from "../../../lib/store.ts";
-import nodemailer from "nodemailer";
+import {
+  buildPasswordLinkEmailHtml,
+  resolveAppBaseUrl,
+  sendProjectEmail,
+} from "../../../lib/mailer.ts";
 import { publicCourse } from "../../../lib/data.ts";
+import { isGoogleDriveVideoUrl } from "../../../lib/video-url.ts";
 import {
   hashPassword,
+  hashPasswordBcrypt,
   verifyPassword,
   signSession,
   readSession,
+  readSessionPayload,
   signOAuthState,
   readOAuthState,
   validateCourse,
 } from "../../../lib/security.ts";
 import {
+  companyExistsInSystem,
+  loadLiveCompanyIds,
+} from "../../../lib/company-service.ts";
+import {
   getMicrosoftAuthorizeUrl,
-  exchangeMicrosoftCodeForProfile,
+  exchangeMicrosoftCodeForAuth,
+  fetchMicrosoftProfilePhoto,
 } from "../../../lib/microsoftGraph.ts";
+import { saveMicrosoftUserAvatar } from "../../../lib/avatar.ts";
+import {
+  ensureMicrosoftAvatar,
+  triggerBackgroundMicrosoftAvatarSync,
+} from "../../../lib/microsoft-avatar-sync.ts";
+import { normalizeAvatarSource } from "../../../lib/types.ts";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 const json = (data: unknown, status = 200) =>
@@ -341,28 +375,54 @@ async function handle(
         return json({ error: "ไม่อนุญาตคำขอจากเว็บไซต์อื่น" }, 403);
       const isUpload =
         route === "admin/upload" ||
+        route === "admin/upload-video" ||
         route === "admin/upload-image" ||
         route === "admin/upload-pdf" ||
         route === "upload";
-      const maxLimit = isUpload ? 100 * 1024 * 1024 : 1000000;
-      if (Number(req.headers.get("content-length") || 0) > maxLimit)
-        return json({ error: "ข้อมูลใหญ่เกินไป" }, 413);
+      // ปลดล็อกขนาดไฟล์สำหรับ Endpoint อัปโหลด ส่วนคำขอ JSON ปกติรองรับสูงสุด 10MB
+      if (!isUpload) {
+        const maxJsonLimit = 10 * 1024 * 1024;
+        if (Number(req.headers.get("content-length") || 0) > maxJsonLimit)
+          return json({ error: "ข้อมูลใหญ่เกินไป" }, 413);
+      }
     }
     const cookieToken = req.cookies.get("aag_session")?.value || "";
     const bearerToken = (req.headers.get("authorization") || "")
       .replace(/^Bearer\s+/i, "")
       .trim();
-    const uid = readSession(cookieToken) || readSession(bearerToken);
+    const sessionPayload =
+      readSessionPayload(cookieToken) || readSessionPayload(bearerToken);
+    const uid = sessionPayload?.id || readSession(cookieToken) || readSession(bearerToken);
     const safeUser = (u: User) => ({
       id: u.id,
+      ...(u.username ? { username: u.username } : {}),
       name: u.name,
-      email: u.email,
+      email: u.email || "",
+      avatarUrl: typeof u.avatarUrl === "string" ? u.avatarUrl : "",
+      avatarSource: normalizeAvatarSource(u.avatarSource),
       role: normalizeRole(u.role),
       company: u.company,
+      companyId: u.companyId,
       allowedCompanies: u.allowedCompanies,
       assignedCourses: u.assignedCourses,
       permissions: getEffectivePermissions(u),
+      hasPassword: hasConfiguredPassword(
+        u as User & { passwordHash?: string | null },
+      ),
+      isActive: u.isActive !== false,
     });
+    if (route === "auth/me" && method === "GET") {
+      if (!uid) {
+        return json({ user: null }, 401);
+      }
+      if (!demo) await database();
+      const current = await userBy("id", uid);
+      if (!current || current.isActive === false) {
+        return json({ user: null }, 401);
+      }
+      const syncedCurrent = await ensureMicrosoftAvatar(current);
+      return json({ ok: true, user: safeUser(syncedCurrent) });
+    }
     if (route === "auth/session" && method === "GET") {
       if (!uid) {
         if (!demo) {
@@ -376,24 +436,106 @@ async function handle(
         });
       }
       if (!demo) await database();
-      const user = await userBy("id", uid);
-      if (!user) {
-        return json({
+      const rawSessionUser = await userBy("id", uid);
+      if (!rawSessionUser || rawSessionUser.isActive === false) {
+        const res = json({
           user: null,
           demo,
           fallback: fallbackMode,
           dbError: dbLastError || null,
         });
+        if (rawSessionUser && rawSessionUser.isActive === false) {
+          res.cookies.set("aag_session", "", {
+            httpOnly: true,
+            sameSite: "lax",
+            maxAge: 0,
+            path: "/",
+          });
+        }
+        return res;
       }
-      const refreshedToken = signSession(user.id, normalizeRole(user.role));
+      const user = await ensureMicrosoftAvatar(rawSessionUser);
+      const liveCompanyIds = await loadLiveCompanyIds();
+      const requestedCompanyQuery = normalizeCompanyCode(
+        req.nextUrl.searchParams.get("company"),
+      );
+      const cookieCompanyCode = normalizeCompanyCode(
+        sessionPayload?.company || "",
+      );
+      const dbUserCompanyCode = normalizeCompanyCode(
+        user.companyId || user.company || "",
+      );
+
+      // ตรวจสอบว่าบริษัทที่กำลังใช้งาน (จาก Query / Session Cookie / DB) ยังมีอยู่จริงหรือไม่
+      const deletedCompanyCode =
+        requestedCompanyQuery &&
+        requestedCompanyQuery !== "ALL" &&
+        !liveCompanyIds.has(requestedCompanyQuery)
+          ? requestedCompanyQuery
+          : cookieCompanyCode &&
+              cookieCompanyCode !== "ALL" &&
+              !liveCompanyIds.has(cookieCompanyCode)
+            ? cookieCompanyCode
+            : dbUserCompanyCode &&
+                dbUserCompanyCode !== "ALL" &&
+                !liveCompanyIds.has(dbUserCompanyCode)
+              ? dbUserCompanyCode
+              : "";
+
+      if (deletedCompanyCode) {
+        const remainingUserCompanies = Array.isArray(user.allowedCompanies)
+          ? user.allowedCompanies
+              .map((c) => normalizeCompanyCode(c))
+              .filter((c) => Boolean(c) && liveCompanyIds.has(c))
+          : [];
+        const hasOtherCompanies = isAdminRole(user.role)
+          ? liveCompanyIds.size > 0
+          : Array.isArray(user.allowedCompanies)
+            ? remainingUserCompanies.length > 0
+            : liveCompanyIds.size > 0;
+        const clearedToken = signSession(
+          user.id,
+          normalizeRole(user.role),
+          null,
+        );
+        const deletedRes = json(
+          {
+            ok: false,
+            code: "COMPANY_DELETED",
+            deletedCompany: deletedCompanyCode,
+            error: "ไม่พบพื้นที่การเรียนรู้นี้ — บริษัทนี้ถูกลบออกจากระบบแล้ว",
+            hasOtherCompanies,
+            availableCompaniesCount: liveCompanyIds.size,
+            remainingCompanies: remainingUserCompanies,
+          },
+          404,
+        );
+        deletedRes.cookies.set("aag_session", clearedToken, {
+          httpOnly: true,
+          secure: isHttpsRequest(req),
+          sameSite: "lax",
+          maxAge: 604800,
+          expires: new Date(Date.now() + 7 * 86400000),
+          path: "/",
+        });
+        return deletedRes;
+      }
+
+      const userPrimaryCompany = getUserPrimaryCompany(user);
+      const refreshedToken = signSession(
+        user.id,
+        normalizeRole(user.role),
+        userPrimaryCompany || null,
+      );
       const wantBootstrap = req.nextUrl.searchParams.get("bootstrap") === "1";
 
       let bootstrapPayload: Record<string, unknown> = {};
       if (wantBootstrap) {
-        const companyQuery = normalizeCompanyCode(
-          req.nextUrl.searchParams.get("company"),
+        const companyQuery = requestedCompanyQuery;
+        const effectiveCompany = resolveEffectiveCompanyForUser(
+          user,
+          companyQuery,
         );
-        const effectiveCompany = resolveEffectiveCompanyForUser(user, companyQuery);
         try {
           const [all, userProgress] = await Promise.all([
             allCourses(),
@@ -422,6 +564,7 @@ async function handle(
       const sessionRes = json({
         user: safeUser(user),
         token: refreshedToken,
+        needsOnboarding: !hasSelectedCompany(user),
         demo,
         fallback: fallbackMode,
         dbError: dbLastError || null,
@@ -505,15 +648,53 @@ async function handle(
             ),
           );
         }
-        const profile = await exchangeMicrosoftCodeForProfile(
+        const { profile, accessToken } = await exchangeMicrosoftCodeForAuth(
           code,
           stateData.redirectUri,
         );
         const account = await syncMicrosoftLoginUser(profile);
-        const r = NextResponse.redirect(new URL("/", publicBase));
+        await recordUserLastLogin(account.id);
+
+        // ดึงรูปโปรไฟล์อัตโนมัติจาก Microsoft Graph API เฉพาะกรณีที่ผู้ใช้ยังไม่ได้อัปโหลดรูปเอง
+        if (account.avatarSource !== "custom" && accessToken) {
+          try {
+            const msPhoto = await fetchMicrosoftProfilePhoto(accessToken);
+            if (msPhoto?.buffer?.length) {
+              const savedAvatar = await saveMicrosoftUserAvatar(
+                account.id,
+                msPhoto.buffer,
+              );
+              await updateUserAvatar(
+                account.id,
+                savedAvatar.avatarUrl,
+                "microsoft",
+                new Date(),
+              );
+            } else {
+              await updateUserAvatarSyncState(account.id, {
+                avatarSyncedAt: new Date(),
+              });
+            }
+          } catch (avatarErr) {
+            // ข้ามอย่างเงียบๆ เพื่อไม่ให้กระทบการล็อกอินด้วย Microsoft
+            console.warn(
+              "[Microsoft Avatar Sync] ข้ามการดึงรูปโปรไฟล์:",
+              avatarErr instanceof Error ? avatarErr.message : avatarErr,
+            );
+          }
+        }
+        const msPrimaryCompany = getUserPrimaryCompany(account);
+        const redirectTarget = hasSelectedCompany(account)
+          ? "/"
+          : "/onboarding/select-company";
+        const r = NextResponse.redirect(new URL(redirectTarget, publicBase));
         r.cookies.set(
           "aag_session",
-          signSession(account.id, normalizeRole(account.role)),
+          signSession(
+            account.id,
+            normalizeRole(account.role),
+            msPrimaryCompany || null,
+          ),
           {
             httpOnly: true,
             secure: isHttpsRequest(req),
@@ -535,14 +716,38 @@ async function handle(
     }
     if (["auth/login", "auth/register"].includes(route) && method === "POST") {
       const b = await req.json();
+      const rawIdentifier = String(
+        b.identifier ?? b.username ?? b.email ?? "",
+      )
+        .trim()
+        .toLowerCase();
       const email = String(b.email || "")
         .trim()
         .toLowerCase();
       const password = String(b.password || "");
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || password.length > 128)
-        return json({ error: "กรุณาตรวจสอบอีเมลและรหัสผ่าน" }, 400);
-      if (!(await throttle(email)))
-        return json({ error: "ลองหลายครั้งเกินไป กรุณารอ 15 นาที" }, 429);
+      const isEmailFormat = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawIdentifier);
+
+      if (route === "auth/register") {
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || password.length > 128)
+          return json({ error: "กรุณาตรวจสอบอีเมลและรหัสผ่าน" }, 400);
+        if (!(await throttle(email)))
+          return json({ error: "ลองหลายครั้งเกินไป กรุณารอ 15 นาที" }, 429);
+      } else {
+        if (
+          !rawIdentifier ||
+          /\s/.test(rawIdentifier) ||
+          rawIdentifier.length > 150 ||
+          password.length > 128
+        ) {
+          return json(
+            { error: "กรุณาตรวจสอบ User ID / อีเมล และรหัสผ่าน" },
+            400,
+          );
+        }
+        if (!(await throttle(rawIdentifier)))
+          return json({ error: "ลองหลายครั้งเกินไป กรุณารอ 15 นาที" }, 429);
+      }
+
       let account: User | null | undefined;
       if (route === "auth/register") {
         const allowedDomains = ["age.co.th", "abm.co.th", "aag.ac.th", "aag.demo"];
@@ -568,7 +773,8 @@ async function handle(
           id: randomUUID(),
           name: String(b.name).trim().slice(0, 100),
           email,
-          password: hashPassword(password),
+          password: await hashPasswordBcrypt(password),
+          isPasswordSet: true,
           role: "employee",
           company: assignedCompany,
           allowedCompanies: [assignedCompany],
@@ -578,7 +784,9 @@ async function handle(
         } catch (e) {
           if (
             e instanceof Error &&
-            (("code" in e && e.code === 11000) || e.message === "Duplicate")
+            (("code" in e && e.code === 11000) ||
+              e.message === "Duplicate" ||
+              e.message === "DuplicateEmail")
           )
             return json({ error: "อีเมลนี้มีบัญชีแล้ว" }, 409);
           throw e;
@@ -589,32 +797,63 @@ async function handle(
         const isEnvAdminLogin = Boolean(
           envAdminEmail &&
             envAdminPass &&
-            email === envAdminEmail &&
+            rawIdentifier === envAdminEmail &&
             password === envAdminPass,
         );
 
-        account = await userBy("email", email);
+        // ค้นหาผู้ใช้ทั้งจาก username และ email (รวม userPrincipalName ของ Azure) แบบ case-insensitive
+        account = await findUserForLogin(rawIdentifier);
 
-        // FLOW 1: First-time Login หรือยังไม่มีรหัสผ่านในระบบ
-        if (!isEnvAdminLogin && (!account || !account.password)) {
-          const allowedDomains = ["age.co.th", "abm.co.th", "aag.ac.th", "aag.demo"];
-          const emailDomain = email.split("@")[1];
-          if (!allowedDomains.includes(emailDomain)) {
-            return json(
-              {
-                error:
-                  "ระบบเปิดรับเฉพาะอีเมลองค์กรเครือ AGE Group เท่านั้น (@age.co.th, @abm.co.th, @aag.ac.th)",
-              },
-              403,
-            );
-          }
+        if (!isEnvAdminLogin && account && account.isActive === false) {
+          return json(
+            {
+              error:
+                "บัญชีผู้ใช้งานนี้ถูกปิดการใช้งานชั่วคราว กรุณาติดต่อผู้ดูแลระบบ",
+            },
+            403,
+          );
+        }
 
+        // หากไม่พบบัญชีและกรอกมาเป็น User ID (ไม่ใช่อีเมล) ให้แจ้งว่ารหัส/ชื่อผู้ใช้ไม่ถูกต้องทันที
+        if (!isEnvAdminLogin && !account && !isEmailFormat) {
+          return json(
+            { error: "User ID / อีเมล หรือรหัสผ่านไม่ถูกต้อง" },
+            401,
+          );
+        }
+
+        // FLOW 1: First-time Login หรือยังไม่มีรหัสผ่านในระบบ (รองรับบัญชีที่มีอยู่แล้วรวมถึง Azure ทุกโดเมน)
+        const accountHasPassword = Boolean(
+          account &&
+            hasConfiguredPassword(
+              account as User & { passwordHash?: string | null },
+            ),
+        );
+        if (!isEnvAdminLogin && (!account || !accountHasPassword)) {
           if (!account) {
+            const allowedDomains = [
+              "age.co.th",
+              "abm.co.th",
+              "aag.ac.th",
+              "aag.demo",
+            ];
+            const emailDomain = rawIdentifier.split("@")[1];
+            if (!allowedDomains.includes(emailDomain)) {
+              return json(
+                {
+                  error:
+                    "ระบบเปิดรับเฉพาะอีเมลองค์กรเครือ AGE Group เท่านั้น (@age.co.th, @abm.co.th, @aag.ac.th)",
+                },
+                403,
+              );
+            }
+
             account = {
               id: randomUUID(),
-              name: email.split("@")[0],
-              email,
-              password: "",
+              name: rawIdentifier.split("@")[0],
+              email: rawIdentifier,
+              password: null,
+              isPasswordSet: false,
               role: "employee",
               company: undefined, // ยังไม่เลือกบริษัท ให้ไป Onboarding
             };
@@ -622,53 +861,73 @@ async function handle(
               await addUser(account);
             } catch (e) {
               if (
-                !(e instanceof Error && (("code" in e && e.code === 11000) || e.message === "Duplicate"))
+                !(
+                  e instanceof Error &&
+                  (("code" in e && e.code === 11000) ||
+                    e.message === "Duplicate" ||
+                    e.message === "DuplicateEmail")
+                )
               ) {
                 throw e;
               }
             }
           }
 
-          // สร้าง Reset Token และส่งอีเมลตั้งรหัสผ่านครั้งแรก
-          const resetData = await createPasswordResetToken(email);
-          if (resetData) {
-            const publicBase = getPublicBaseUrl(req);
-            const setupUrl = `${publicBase}/reset-password/${resetData.token}`;
-            const gmailUser = process.env.GMAIL_USER?.trim();
-            const gmailPass = process.env.GMAIL_APP_PASSWORD?.trim();
+          const targetEmailForSetup = (
+            account.email ||
+            account.userPrincipalName ||
+            (isEmailFormat ? rawIdentifier : "")
+          )
+            .trim()
+            .toLowerCase();
 
-            if (gmailUser && gmailPass) {
-              const transporter = nodemailer.createTransport({
-                service: "gmail",
-                auth: { user: gmailUser, pass: gmailPass },
-              });
-              await transporter.sendMail({
-                from: `"AAG+ Learning" <${gmailUser}>`,
-                to: email,
-                subject: "[AAG+ Learning] ยินดีต้อนรับ - กรุณากำหนดรหัสผ่านสำหรับการใช้งานครั้งแรก",
-                html: `
-                  <div style="font-family: 'Segoe UI', Tahoma, sans-serif; max-width: 520px; margin: 0 auto; padding: 28px; border: 1px solid #e2e8f0; border-radius: 16px; background: #ffffff;">
-                    <h2 style="color: #064e3b; margin-bottom: 12px;">ยินดีต้อนรับสู่ AAG+ Learning</h2>
-                    <p style="color: #334155; font-size: 15px;">สวัสดีคุณ <b>${account.name || email}</b>,</p>
-                    <p style="color: #475569; font-size: 14px; line-height: 1.6;">
-                      ระบบได้ลงทะเบียนบัญชีองค์กรของคุณเรียบร้อยแล้ว กรุณากดปุ่มด้านล่างเพื่อกำหนดรหัสผ่านสำหรับการเข้าสู่ระบบ:
-                    </p>
-                    <div style="text-align: center; margin: 28px 0;">
-                      <a href="${setupUrl}" style="background-color: #047857; color: white; padding: 13px 26px; border-radius: 10px; text-decoration: none; font-weight: bold; display: inline-block;">
-                        กำหนดรหัสผ่านครั้งแรก
-                      </a>
-                    </div>
-                    <p style="color: #94a3b8; font-size: 12px;">* ลิงก์นี้จะหมดอายุภายใน 1 ชั่วโมง</p>
-                  </div>
-                `,
-              }).catch((mailErr) => console.warn("Failed to send first-time email:", mailErr));
-            }
+          if (!targetEmailForSetup) {
+            return json(
+              {
+                error:
+                  "บัญชีนี้ยังไม่ได้ตั้งรหัสผ่านและไม่มีอีเมล กรุณาติดต่อผู้ดูแลระบบเพื่อตั้งรหัสผ่านให้",
+              },
+              400,
+            );
+          }
+
+          // สร้าง Reset Token และส่งอีเมลตั้งรหัสผ่านครั้งแรกผ่าน Mailer ชุดกลาง
+          const resetData = await createPasswordResetToken(targetEmailForSetup);
+          if (resetData) {
+            const recipientEmail = (
+              resetData.user.email ||
+              resetData.user.userPrincipalName ||
+              targetEmailForSetup
+            )
+              .trim()
+              .toLowerCase();
+            const publicBase = resolveAppBaseUrl(req);
+            const setupUrl = `${publicBase}/reset-password/${encodeURIComponent(resetData.token)}?mode=setup`;
+            console.log(
+              `[AuthLogin][FirstTime] บัญชี userId="${resetData.user.id}" email="${recipientEmail}" ยังไม่มีรหัสผ่าน -> ส่งลิงก์ตั้งรหัสผ่าน`,
+            );
+            await sendProjectEmail({
+              to: recipientEmail,
+              subject:
+                "[AGE Group Learning] ยินดีต้อนรับ - กรุณากำหนดรหัสผ่านสำหรับการใช้งานครั้งแรก",
+              text: `สวัสดีคุณ ${resetData.user.name || recipientEmail}\n\nกรุณาคลิกลิงก์เพื่อตั้งรหัสผ่านเข้าใช้งานครั้งแรก (หมดอายุใน 60 นาที):\n${setupUrl}`,
+              html: buildPasswordLinkEmailHtml({
+                userName: resetData.user.name || recipientEmail,
+                actionUrl: setupUrl,
+                mode: "setup",
+                expiresMinutes: 60,
+              }),
+              tag: "Login First-Time Setup",
+              debugLink: setupUrl,
+            });
+            await recordUserLastEmailSent(resetData.user.id);
           }
 
           return json({
             ok: true,
             isFirstTime: true,
-            message: "ระบบได้ส่งลิงก์สำหรับกำหนดรหัสผ่านไปยังอีเมลของคุณเรียบร้อยแล้ว กรุณาตรวจสอบกล่องข้อความ",
+            message:
+              "ระบบได้ส่งลิงก์สำหรับกำหนดรหัสผ่านไปยังอีเมลของคุณเรียบร้อยแล้ว กรุณาตรวจสอบกล่องข้อความ",
           });
         }
 
@@ -677,7 +936,7 @@ async function handle(
             account = {
               id: "admin-initial",
               name: "ผู้ดูแลระบบ AAG+",
-              email,
+              email: rawIdentifier,
               password: hashPassword(password),
               role: "admin",
             };
@@ -692,14 +951,23 @@ async function handle(
           !account.password ||
           !verifyPassword(password, account.password)
         ) {
-          return json({ error: "อีเมลหรือรหัสผ่านไม่ถูกต้อง" }, 401);
+          return json(
+            { error: "User ID / อีเมล หรือรหัสผ่านไม่ถูกต้อง" },
+            401,
+          );
         }
       }
-      const token = signSession(account.id, normalizeRole(account.role));
+      await recordUserLastLogin(account.id);
+      const accountPrimaryCompany = getUserPrimaryCompany(account);
+      const token = signSession(
+        account.id,
+        normalizeRole(account.role),
+        accountPrimaryCompany || null,
+      );
       const r = json({
         user: safeUser(account),
         token,
-        needsOnboarding: !account.company,
+        needsOnboarding: !hasSelectedCompany(account),
       });
       r.cookies.set("aag_session", token, {
         httpOnly: true,
@@ -712,10 +980,52 @@ async function handle(
       return r;
     }
     if (!user) return json({ error: "กรุณาเข้าสู่ระบบ" }, 401);
+    if (user.isActive === false) {
+      return json(
+        {
+          error:
+            "บัญชีผู้ใช้งานนี้ถูกปิดการใช้งานชั่วคราว กรุณาติดต่อผู้ดูแลระบบ",
+        },
+        403,
+      );
+    }
     if (route === "courses" && method === "GET") {
       const companyQuery = normalizeCompanyCode(
         req.nextUrl.searchParams.get("company"),
       );
+      const companyToVerify =
+        companyQuery ||
+        normalizeCompanyCode(sessionPayload?.company || "") ||
+        normalizeCompanyCode(user.companyId || user.company || "");
+      if (
+        companyToVerify &&
+        companyToVerify !== "ALL" &&
+        !(await companyExistsInSystem(companyToVerify))
+      ) {
+        const liveCompanyIds = await loadLiveCompanyIds();
+        const remainingUserCompanies = Array.isArray(user.allowedCompanies)
+          ? user.allowedCompanies
+              .map((c) => normalizeCompanyCode(c))
+              .filter((c) => Boolean(c) && liveCompanyIds.has(c))
+          : [];
+        const hasOtherCompanies = isAdminRole(user.role)
+          ? liveCompanyIds.size > 0
+          : Array.isArray(user.allowedCompanies)
+            ? remainingUserCompanies.length > 0
+            : liveCompanyIds.size > 0;
+        return json(
+          {
+            ok: false,
+            code: "COMPANY_DELETED",
+            deletedCompany: companyToVerify,
+            error: "ไม่พบพื้นที่การเรียนรู้นี้ — บริษัทนี้ถูกลบออกจากระบบแล้ว",
+            hasOtherCompanies,
+            availableCompaniesCount: liveCompanyIds.size,
+            remainingCompanies: remainingUserCompanies,
+          },
+          404,
+        );
+      }
       const all = await allCourses();
       const visible = filterVisibleCoursesForUser(all, user, companyQuery);
       return json({ courses: visible.map(publicCourse) });
@@ -927,6 +1237,7 @@ async function handle(
         }
       } else if (
         lesson.videoUrl &&
+        !isGoogleDriveVideoUrl(lesson.videoUrl) &&
         !(await getProgress(user.id))
           .find((item) => item.courseId === c.id)
           ?.videoProgress?.some(
@@ -997,8 +1308,32 @@ async function handle(
       if (!canManageCourses(user.role) && (!quizRoleMatch || !quizAssignedMatch || !quizCompanyMatch))
         return json({ error: "ไม่มีสิทธิ์เข้าถึงคอร์สนี้" }, 403);
       const p = (await getProgress(user.id)).find((p) => p.courseId === c.id);
+      const incompletePdfLesson = c.lessons.find((l) => {
+        const isPdf = l.type === "pdf" || (!l.videoUrl && Boolean(l.pdfUrl));
+        if (!isPdf) return false;
+        const pdfProg = p?.pdfProgress?.find((item) => item.lessonId === l.id);
+        const doneViaPdf =
+          Boolean(pdfProg?.completed) &&
+          (pdfProg?.totalPages ?? 0) > 0 &&
+          (pdfProg?.completedPages?.length ?? 0) >= (pdfProg?.totalPages ?? 0);
+        const doneLegacyWithoutPdfProgress =
+          Boolean(p?.completed?.includes(l.id)) && !pdfProg;
+        return !doneViaPdf && !doneLegacyWithoutPdfProgress;
+      });
+      if (incompletePdfLesson) {
+        return json(
+          {
+            error:
+              "กรุณาเรียนให้ครบทุกบทเรียนก่อนจึงจะทำแบบทดสอบได้ (กรุณาอ่านเอกสาร PDF ให้ครบทุกหน้าก่อน)",
+          },
+          403,
+        );
+      }
       if (!c.lessons.every((l) => p?.completed?.includes(l.id)))
-        return json({ error: "กรุณาเรียนให้ครบทุกบทก่อนทำแบบทดสอบ" }, 400);
+        return json(
+          { error: "กรุณาเรียนให้ครบทุกบทเรียนก่อนจึงจะทำแบบทดสอบได้" },
+          403,
+        );
 
       const quizList =
         Array.isArray(c.quizzes) && c.quizzes.length > 0
@@ -1006,10 +1341,50 @@ async function handle(
           : c.quiz
             ? [c.quiz]
             : [];
+      const buildIssuedCertificateSnapshot = async () => {
+        const companyDefaults = await getCompanySignatoryDefaults(
+          resolveCourseCompany(c),
+        );
+        const resolved = resolveCertificateSignatory({
+          course: c,
+          company: companyDefaults,
+        });
+        const issuedAt = new Date().toISOString();
+        return {
+          includeCertificateSignatory: resolved.includeSignatory,
+          signatoryName: resolved.includeSignatory ? resolved.signatoryName : "",
+          signatoryTitle: resolved.includeSignatory ? resolved.signatoryTitle : "",
+          signatureUrl: resolved.includeSignatory ? resolved.signatureUrl : "",
+          certificateSnapshot: {
+            includeCertificateSignatory: resolved.includeSignatory,
+            signatoryName: resolved.includeSignatory ? resolved.signatoryName : "",
+            signatoryTitle: resolved.includeSignatory
+              ? resolved.signatoryTitle
+              : "",
+            signatureUrl: resolved.includeSignatory ? resolved.signatureUrl : "",
+            issuedAt,
+          },
+        };
+      };
+
+      const passingScore = resolveCoursePassingScore(c);
       const total = quizList.length;
       if (total === 0) {
-        await saveProgress(user.id, c.id, { passed: true, quizScore: 0, quizTotal: 0 });
-        return json({ passed: true, score: 0, total: 0, percent: 100, passThreshold: 100 });
+        const snap = await buildIssuedCertificateSnapshot();
+        await saveProgress(user.id, c.id, {
+          passed: true,
+          quizScore: 0,
+          quizTotal: 0,
+          ...snap,
+        });
+        return json({
+          passed: true,
+          score: 0,
+          total: 0,
+          percent: 100,
+          passingScore,
+          passThreshold: passingScore,
+        });
       }
 
       const submittedAnswers: number[] = Array.isArray(b.answers)
@@ -1026,16 +1401,23 @@ async function handle(
       }
 
       const percent = Math.round((score / total) * 100);
-      const passThreshold = total <= 1 ? 100 : 80;
-      const passed = percent >= passThreshold;
+      const passed = percent >= passingScore;
 
+      const snapshotFields = passed ? await buildIssuedCertificateSnapshot() : {};
       await saveProgress(user.id, c.id, {
-        ...(passed ? { passed: true } : {}),
+        ...(passed ? { passed: true, ...snapshotFields } : {}),
         quizScore: score,
         quizTotal: total,
       });
 
-      return json({ passed, score, total, percent, passThreshold });
+      return json({
+        passed,
+        score,
+        total,
+        percent,
+        passingScore,
+        passThreshold: passingScore,
+      });
     }
     if (route.startsWith("admin/")) {
       const isCourseAdminRoute =
@@ -1068,22 +1450,24 @@ async function handle(
         const file = formData.get("video");
         if (!file || !(file instanceof File))
           return json({ error: "ไม่พบไฟล์วิดีโอ" }, 400);
-        if (file.size > 100 * 1024 * 1024)
-          return json({ error: "ไฟล์วิดีโอต้องมีขนาดไม่เกิน 100MB" }, 400);
         const nameLower = file.name.toLowerCase();
         const ext = nameLower.endsWith(".mp4")
           ? "mp4"
           : nameLower.endsWith(".webm")
             ? "webm"
-            : "";
+            : nameLower.endsWith(".mov")
+              ? "mov"
+              : "";
         if (!ext)
-          return json({ error: "รองรับเฉพาะไฟล์ MP4 หรือ WebM เท่านั้น" }, 400);
+          return json({ error: "รองรับเฉพาะไฟล์ MP4, WebM หรือ MOV เท่านั้น" }, 400);
         const safeBase = `upload-${Date.now()}-${randomUUID().slice(0, 8)}.${ext}`;
         const videosDir = join(process.cwd(), "public", "videos");
         await mkdir(videosDir, { recursive: true });
         const filePath = join(videosDir, safeBase);
-        const buffer = Buffer.from(await file.arrayBuffer());
-        await writeFile(filePath, buffer);
+        await pipeline(
+          Readable.fromWeb(file.stream() as unknown as WebReadableStream),
+          createWriteStream(filePath),
+        );
         return json({ ok: true, url: `/videos/${safeBase}`, filename: safeBase });
       }
       if (route === "admin/upload-image" && method === "POST") {
@@ -1099,23 +1483,18 @@ async function handle(
         else if (nameLower.endsWith(".webp")) ext = "webp";
         else if (nameLower.endsWith(".mp4")) { ext = "mp4"; isVideo = true; }
         else if (nameLower.endsWith(".webm")) { ext = "webm"; isVideo = true; }
-        else if (nameLower.endsWith(".mov")) { ext = "mp4"; isVideo = true; }
+        else if (nameLower.endsWith(".mov")) { ext = "mov"; isVideo = true; }
         if (!ext)
           return json(
             {
               error:
-                "รองรับเฉพาะไฟล์รูปภาพ (.jpg, .jpeg, .png, .webp) หรือวิดีโอ (.mp4, .webm) เท่านั้น",
+                "รองรับเฉพาะไฟล์รูปภาพ (.jpg, .jpeg, .png, .webp) หรือวิดีโอ (.mp4, .webm, .mov) เท่านั้น",
             },
             400,
           );
-        const maxLimit = isVideo ? 100 * 1024 * 1024 : 15 * 1024 * 1024;
-        if (file.size > maxLimit)
+        if (!isVideo && file.size > 15 * 1024 * 1024)
           return json(
-            {
-              error: isVideo
-                ? "ไฟล์วิดีโอหน้าปกต้องมีขนาดไม่เกิน 100MB"
-                : "ไฟล์รูปภาพหน้าปกต้องมีขนาดไม่เกิน 15MB",
-            },
+            { error: "ไฟล์รูปภาพหน้าปกต้องมีขนาดไม่เกิน 15MB" },
             400,
           );
         const safeBase = `cover-${Date.now()}-${randomUUID().slice(0, 8)}.${ext}`;
@@ -1124,12 +1503,16 @@ async function handle(
           : join(process.cwd(), "public", "images", "courses");
         await mkdir(targetDir, { recursive: true });
         const filePath = join(targetDir, safeBase);
+        if (isVideo) {
+          await pipeline(
+            Readable.fromWeb(file.stream() as unknown as WebReadableStream),
+            createWriteStream(filePath),
+          );
+          return json({ ok: true, url: `/api/videos/${safeBase}`, filename: safeBase, isVideo: true });
+        }
         const buffer = Buffer.from(await file.arrayBuffer());
         await writeFile(filePath, buffer);
-        const url = isVideo
-          ? `/videos/${safeBase}`
-          : `/images/courses/${safeBase}`;
-        return json({ ok: true, url, filename: safeBase, isVideo });
+        return json({ ok: true, url: `/images/courses/${safeBase}`, filename: safeBase, isVideo: false });
       }
       if (route === "user/select-company" && method === "POST") {
         const b = await req.json();
@@ -1155,50 +1538,161 @@ async function handle(
         return json({ ok: true, company: selectedCompany });
       }
 
-      if (route === "admin/report" && method === "GET") {
+      if ((route === "admin/report" || route === "admin/users") && method === "GET") {
         const allUsers = await report();
-        if (user.role === "manager" && (user.companyId || user.company)) {
-          const comp = user.companyId || user.company;
-          return json({
-            users: allUsers.filter((u) => (u.companyId || u.company) === comp),
+        const sanitizeReportUser = (item: (typeof allUsers)[number]) => {
+          const {
+            password: _password,
+            passwordHash: _passwordHash,
+            ...safe
+          } = item as (typeof allUsers)[number] & {
+            password?: unknown;
+            passwordHash?: unknown;
+          };
+          const hasLearningHistory = Boolean(safe.hasLearningHistory);
+          const lastLoginAt = safe.lastLoginAt ?? null;
+          const eligibility = evaluateUserDeletionEligibility({
+            targetUser: { id: safe.id, lastLoginAt },
+            currentAdminId: user.id,
+            hasLearningHistory,
           });
-        }
-        return json({ users: allUsers });
+          return {
+            ...safe,
+            hasPassword: Boolean(safe.hasPassword),
+            hasLearningHistory,
+            lastLoginAt,
+            canDelete: eligibility.canDelete,
+            ...(eligibility.deleteBlockReason
+              ? { deleteBlockReason: eligibility.deleteBlockReason }
+              : {}),
+          };
+        };
+        const resultUsers =
+          user.role === "manager" && (user.companyId || user.company)
+            ? allUsers.filter(
+                (u) =>
+                  (u.companyId || u.company) ===
+                  (user.companyId || user.company),
+              )
+            : allUsers;
+        // สั่งดึงรูปจาก Microsoft แบบเบื้องหลัง (Non-blocking) ให้คนที่ยังไม่เคยเช็กหรือเกิน 24 ชม.
+        triggerBackgroundMicrosoftAvatarSync(resultUsers);
+        return json({ users: resultUsers.map(sanitizeReportUser) });
       }
       if (route === "admin/users" && method === "POST") {
         if (!isAdminRole(user.role))
           return json({ error: "เฉพาะผู้ดูแลระบบเท่านั้น" }, 403);
         const b = await req.json();
-        const email = String(b.email || "").trim().toLowerCase();
+        const hasUsernameField = "username" in b;
+        const username = String(b.username || "")
+          .trim()
+          .toLowerCase();
+        const email = String(b.email || "")
+          .trim()
+          .toLowerCase();
         const password = String(b.password || "");
         const name = String(b.name || "").trim();
         const role: Role = normalizeRole(String(b.role || "employee"));
-        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
+
+        if (!name) {
+          return json({ error: "กรุณาระบุชื่อ-นามสกุลผู้ใช้งาน" }, 400);
+        }
+
+        // บังคับระบุ User ID เมื่อส่งฟิลด์ username หรือเมื่อไม่ได้กรอกอีเมล
+        if (hasUsernameField || !email) {
+          if (!username) {
+            return json(
+              { error: "กรุณาระบุ User ID / ชื่อผู้ใช้สำหรับเข้าสู่ระบบ" },
+              400,
+            );
+          }
+          if (/\s/.test(username)) {
+            return json(
+              { error: "User ID ต้องไม่มีช่องว่าง (เช่น emp001 หรือ somchai.j)" },
+              400,
+            );
+          }
+          if (username.length < 2 || username.length > 60) {
+            return json(
+              { error: "User ID ต้องมีความยาวระหว่าง 2–60 ตัวอักษร" },
+              400,
+            );
+          }
+        }
+
+        // อีเมลเป็น Optional — ตรวจสอบรูปแบบเฉพาะเมื่อกรอกมาเท่านั้น
+        if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
           return json({ error: "รูปแบบอีเมลไม่ถูกต้อง" }, 400);
-        if (password.length < 10)
-          return json({ error: "รหัสผ่านต้องมีอย่างน้อย 10 ตัวอักษร" }, 400);
-        if (!name)
-          return json({ error: "กรุณาระบุชื่อผู้ใช้งาน" }, 400);
+        }
+
+        if (password.length < 10) {
+          return json(
+            { error: "รหัสผ่านต้องมีอย่างน้อย 10 ตัวอักษร" },
+            400,
+          );
+        }
+
+        // ตรวจสอบซ้ำล่วงหน้าทั้ง username และ email
+        if (username) {
+          const dupUser = await findUserForLogin(username);
+          if (dupUser) {
+            return json(
+              {
+                error: `User ID "${username}" ถูกใช้งานในระบบแล้ว กรุณาใช้ชื่อผู้ใช้อื่น`,
+              },
+              409,
+            );
+          }
+        }
+        if (email) {
+          const dupEmail = await userBy("email", email);
+          if (dupEmail) {
+            return json({ error: "อีเมลนี้มีบัญชีในระบบแล้ว" }, 409);
+          }
+        }
+
         const assignedCourses = Array.isArray(b.assignedCourses)
           ? b.assignedCourses.map(String)
           : undefined;
+        const hashedPassword = await hashPasswordBcrypt(password);
+        const now = new Date();
         const newUser: User = {
           id: randomUUID(),
+          ...(username ? { username } : {}),
           name: name.slice(0, 100),
-          email,
-          password: hashPassword(password),
+          ...(email ? { email } : {}),
+          password: hashedPassword,
           isPasswordSet: true,
+          isActive: true,
           role,
+          createdAt: now,
+          updatedAt: now,
           ...(assignedCourses ? { assignedCourses } : {}),
         };
         try {
           await addUser(newUser);
         } catch (e) {
-          if (
-            e instanceof Error &&
-            (("code" in e && e.code === 11000) || e.message === "Duplicate")
-          )
-            return json({ error: "อีเมลนี้มีบัญชีแล้ว" }, 409);
+          if (e instanceof Error) {
+            const keyPattern = (e as Error & { keyPattern?: Record<string, unknown> }).keyPattern;
+            if (
+              e.message === "DuplicateUsername" ||
+              (keyPattern && "username" in keyPattern)
+            ) {
+              return json(
+                {
+                  error: `User ID "${username}" ถูกใช้งานในระบบแล้ว กรุณาใช้ชื่อผู้ใช้อื่น`,
+                },
+                409,
+              );
+            }
+            if (
+              e.message === "DuplicateEmail" ||
+              e.message === "Duplicate" ||
+              ("code" in e && e.code === 11000)
+            ) {
+              return json({ error: "อีเมลหรือชื่อผู้ใช้นี้มีบัญชีในระบบแล้ว" }, 409);
+            }
+          }
           throw e;
         }
         return json({ ok: true, user: safeUser(newUser) });
@@ -1249,6 +1743,24 @@ async function handle(
         const companyQuery = normalizeCompanyCode(
           req.nextUrl.searchParams.get("company"),
         );
+        if (
+          companyQuery &&
+          companyQuery !== "ALL" &&
+          !(await companyExistsInSystem(companyQuery))
+        ) {
+          const liveCompanyIds = await loadLiveCompanyIds();
+          return json(
+            {
+              ok: false,
+              code: "COMPANY_DELETED",
+              deletedCompany: companyQuery,
+              error: "ไม่พบพื้นที่การเรียนรู้นี้ — บริษัทนี้ถูกลบออกจากระบบแล้ว",
+              hasOtherCompanies: liveCompanyIds.size > 0,
+              availableCompaniesCount: liveCompanyIds.size,
+            },
+            404,
+          );
+        }
         const targetCompany = companyQuery
           ? (companyQuery as Company)
           : undefined;

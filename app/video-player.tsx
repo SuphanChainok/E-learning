@@ -8,14 +8,25 @@ import {
   type MouseEvent,
   type SyntheticEvent,
 } from "react";
-import { Maximize, Minimize, Pause, Play, RotateCcw, EyeOff, X } from "lucide-react";
+import {
+  Maximize,
+  Minimize,
+  Pause,
+  Play,
+  RotateCcw,
+  EyeOff,
+  X,
+  PictureInPicture2,
+} from "lucide-react";
 import type { VideoProgress } from "../lib/types";
+import { getGoogleDriveEmbedUrl } from "../lib/video-url";
 
 interface VideoPlayerProps {
   courseId: string;
   lessonId: string;
   src: string;
   durationSeconds: number;
+  isLessonCompleted?: boolean;
   initialProgress?: VideoProgress;
   onProgress: (progress: VideoProgress) => void;
   onError: (error: unknown) => void;
@@ -24,6 +35,9 @@ interface VideoPlayerProps {
 interface Snapshot {
   currentTime: number;
 }
+
+const AUTO_PAUSE_NOTICE =
+  "วิดีโอถูกหยุดชั่วคราว ไม่สามารถเล่นควบคู่กับเว็บหรือโปรแกรมอื่นได้จนกว่าจะเรียนจบบทเรียนนี้";
 
 function fmtTime(seconds: number) {
   const s = Math.max(0, Math.floor(seconds || 0));
@@ -37,10 +51,13 @@ export default function VideoPlayer({
   lessonId,
   src,
   durationSeconds,
+  isLessonCompleted = false,
   initialProgress,
   onProgress,
   onError,
 }: VideoPlayerProps) {
+  const googleDriveEmbedUrl = getGoogleDriveEmbedUrl(src);
+  const isGoogleDrive = Boolean(googleDriveEmbedUrl);
   const player = useRef<HTMLVideoElement>(null);
   const frame = useRef<HTMLDivElement>(null);
   const videoRef = player;
@@ -67,9 +84,19 @@ export default function VideoPlayer({
   const [mediaError, setMediaError] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
+  const [isInPip, setIsInPip] = useState(false);
+  const [pipSupported, setPipSupported] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [visibilityNotice, setVisibilityNotice] = useState(false);
   const visibilityNoticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // สถานะเรียนจบบทเรียนแบบเรียลไทม์ (ปลดล็อก PiP และการสลับหน้าจอทันทีเมื่อเรียนจบโดยไม่ต้องรีเฟรช)
+  const isEffectiveCompleted = Boolean(
+    isLessonCompleted ||
+      completed ||
+      initialProgress?.completed ||
+      (durationSeconds > 0 && maxWatchedTime >= durationSeconds),
+  );
 
   const clearHideTimer = useCallback(() => {
     if (hideTimer.current) clearTimeout(hideTimer.current);
@@ -91,6 +118,7 @@ export default function VideoPlayer({
   );
 
   useEffect(() => {
+    if (isGoogleDrive) return;
     const updateFsState = () => {
       if (typeof document === "undefined") return;
       const doc = document as unknown as {
@@ -144,7 +172,33 @@ export default function VideoPlayer({
         vidEl.removeEventListener("webkitendfullscreen", updateFsState);
       }
     };
-  }, []);
+  }, [isGoogleDrive]);
+
+  // อนุญาตโหมดจอเล็ก (Picture-in-Picture) เสมอ และติดตามสถานะการเข้า/ออก PiP
+  useEffect(() => {
+    if (isGoogleDrive) return;
+    const video = player.current;
+    if (!video) return;
+
+    video.disablePictureInPicture = false;
+
+    const supported = Boolean(
+      typeof document !== "undefined" &&
+        document.pictureInPictureEnabled &&
+        typeof video.requestPictureInPicture === "function",
+    );
+    setPipSupported(supported);
+
+    const handleEnterTrack = () => setIsInPip(true);
+    const handleLeaveTrack = () => setIsInPip(false);
+    video.addEventListener("enterpictureinpicture", handleEnterTrack);
+    video.addEventListener("leavepictureinpicture", handleLeaveTrack);
+
+    return () => {
+      video.removeEventListener("enterpictureinpicture", handleEnterTrack);
+      video.removeEventListener("leavepictureinpicture", handleLeaveTrack);
+    };
+  }, [isGoogleDrive]);
 
   useEffect(() => () => clearHideTimer(), [clearHideTimer]);
 
@@ -201,6 +255,7 @@ export default function VideoPlayer({
   );
 
   useEffect(() => {
+    if (isGoogleDrive) return;
     const flush = () => void sendProgress(latest.current, true);
     const flushWhenHidden = () => {
       if (document.visibilityState === "hidden") flush();
@@ -212,51 +267,97 @@ export default function VideoPlayer({
       document.removeEventListener("visibilitychange", flushWhenHidden);
       flush();
     };
-  }, [sendProgress]);
+  }, [sendProgress, isGoogleDrive]);
 
-  // Auto-pause video when switching tabs, minimizing, or blurring window
+  // ขณะที่ยังเรียนไม่จบ (!isEffectiveCompleted):
+  // - อนุญาตให้เปิดโหมดจอเล็ก (PiP) ได้ แต่ห้ามเล่นควบคู่กับเว็บ/โปรแกรมอื่น
+  // - หยุดวิดีโออัตโนมัติเมื่อสลับแท็บ (visibilitychange) หรือหน้าต่างเสีย Focus (blur)
+  // - ดัก play/playing เพื่อบล็อกการกด Play บนหน้าต่าง PiP ขณะไม่ได้โฟกัสหน้าเว็บ E-Learning
+  // เมื่อเรียนจบแล้ว (isEffectiveCompleted === true): ปลดล็อกทั้งหมดทันทีโดยไม่ต้องรีเฟรช
   useEffect(() => {
-    function pauseIfPlaying() {
+    if (isGoogleDrive) return;
+
+    if (isEffectiveCompleted) {
+      setVisibilityNotice(false);
+      return;
+    }
+
+    const pauseForLostFocus = (forcePause = false) => {
       const video = player.current;
-      if (video && !video.paused && !video.ended) {
+      if (!video) return;
+      if (forcePause || (!video.paused && !video.ended)) {
         video.pause();
+        setPlaying(false);
         setVisibilityNotice(true);
         setControlsVisible(true);
       }
-    }
+    };
 
-    function handleVisibilityChange() {
+    const handleVisibilityChange = () => {
       if (document.hidden) {
-        pauseIfPlaying();
+        pauseForLostFocus();
       }
-    }
+    };
 
-    function handleBlur() {
-      pauseIfPlaying();
-    }
+    const handleBlur = () => {
+      pauseForLostFocus();
+    };
 
+    const handleBlockedPlay = () => {
+      if (document.hidden || !document.hasFocus()) {
+        pauseForLostFocus(true);
+      }
+    };
+
+    const videoEl = player.current;
     document.addEventListener("visibilitychange", handleVisibilityChange);
     window.addEventListener("blur", handleBlur);
+    videoEl?.addEventListener("play", handleBlockedPlay);
+    videoEl?.addEventListener("playing", handleBlockedPlay);
 
     return () => {
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       window.removeEventListener("blur", handleBlur);
+      videoEl?.removeEventListener("play", handleBlockedPlay);
+      videoEl?.removeEventListener("playing", handleBlockedPlay);
       if (visibilityNoticeTimer.current) {
         clearTimeout(visibilityNoticeTimer.current);
+        visibilityNoticeTimer.current = null;
       }
     };
-  }, []);
+  }, [isEffectiveCompleted, isGoogleDrive]);
 
-  // Auto-dismiss the visibility notice toast after 9 seconds if not manually closed
+  // ซ่อน Banner แจ้งเตือนอัตโนมัติหลังผู้ใช้กลับมาโฟกัสหน้าเว็บแล้ว 9 วินาที (หรือเมื่อกดเล่นต่อ/กดปิด)
   useEffect(() => {
-    if (visibilityNotice) {
-      if (visibilityNoticeTimer.current) clearTimeout(visibilityNoticeTimer.current);
+    if (!visibilityNotice) return;
+
+    const scheduleDismiss = () => {
+      if (visibilityNoticeTimer.current) {
+        clearTimeout(visibilityNoticeTimer.current);
+        visibilityNoticeTimer.current = null;
+      }
+      if (
+        typeof document !== "undefined" &&
+        (document.hidden || !document.hasFocus())
+      ) {
+        return;
+      }
       visibilityNoticeTimer.current = setTimeout(() => {
         setVisibilityNotice(false);
       }, 9000);
-    }
+    };
+
+    scheduleDismiss();
+    window.addEventListener("focus", scheduleDismiss);
+    document.addEventListener("visibilitychange", scheduleDismiss);
+
     return () => {
-      if (visibilityNoticeTimer.current) clearTimeout(visibilityNoticeTimer.current);
+      window.removeEventListener("focus", scheduleDismiss);
+      document.removeEventListener("visibilitychange", scheduleDismiss);
+      if (visibilityNoticeTimer.current) {
+        clearTimeout(visibilityNoticeTimer.current);
+        visibilityNoticeTimer.current = null;
+      }
     };
   }, [visibilityNotice]);
 
@@ -302,6 +403,17 @@ export default function VideoPlayer({
   function togglePlay() {
     const video = player.current;
     if (!video) return;
+    if (
+      !isEffectiveCompleted &&
+      typeof document !== "undefined" &&
+      (document.hidden || !document.hasFocus())
+    ) {
+      video.pause();
+      setPlaying(false);
+      setVisibilityNotice(true);
+      setControlsVisible(true);
+      return;
+    }
     setVisibilityNotice(false);
     if (video.paused) {
       video.play()?.catch((err: unknown) => {
@@ -407,6 +519,25 @@ export default function VideoPlayer({
     }
   }
 
+  async function togglePictureInPicture() {
+    if (isGoogleDrive) return;
+    const video = player.current;
+    if (!video || typeof document === "undefined") return;
+    try {
+      if (document.pictureInPictureElement) {
+        await document.exitPictureInPicture();
+      } else if (
+        document.pictureInPictureEnabled &&
+        typeof video.requestPictureInPicture === "function"
+      ) {
+        video.disablePictureInPicture = false;
+        await video.requestPictureInPicture();
+      }
+    } catch {
+      // PiP unavailable or rejected by browser; ignore.
+    }
+  }
+
   function onActivity(e?: SyntheticEvent) {
     // Show controls on any interaction; hide again after 5s only while playing.
     if (
@@ -428,6 +559,20 @@ export default function VideoPlayer({
     durationSeconds > 0 ? Math.min(100, (currentTime / durationSeconds) * 100) : 0;
   const seekablePercent =
     durationSeconds > 0 ? Math.min(100, (seekMax / durationSeconds) * 100) : 0;
+
+  if (googleDriveEmbedUrl) {
+    return (
+      <div className="tracked-video w-full bg-black rounded-xl overflow-hidden">
+        <iframe
+          src={googleDriveEmbedUrl}
+          title="Google Drive Video Player"
+          allow="autoplay; fullscreen"
+          allowFullScreen
+          className="w-full aspect-video rounded-xl border-0 block"
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="tracked-video cinematic-video-wrapper">
@@ -456,10 +601,10 @@ export default function VideoPlayer({
             </div>
             <div className="flex-1 min-w-0">
               <p className="text-xs sm:text-sm font-semibold text-amber-300">
-                ระบบหยุดวิดีโอชั่วคราว
+                วิดีโอถูกหยุดชั่วคราว
               </p>
               <p className="text-[11px] sm:text-xs text-slate-200 mt-0.5 leading-snug">
-                ระบบหยุดวิดีโอชั่วคราว เนื่องจากคุณสลับหน้าต่างหรือเปลี่ยนแท็บ
+                {AUTO_PAUSE_NOTICE}
               </p>
             </div>
             <button
@@ -480,6 +625,7 @@ export default function VideoPlayer({
           ref={player}
           aria-label="วิดีโอบทเรียน"
           playsInline
+          disablePictureInPicture={false}
           poster={
             /^\/videos\/(learning-demo|curriculum-[a-z0-9-]+)\.mp4$/.test(src)
               ? src.replace(/\.mp4$/, "-poster.jpg")
@@ -493,6 +639,17 @@ export default function VideoPlayer({
             revealControls(true);
           }}
           onPlay={() => {
+            if (
+              !isEffectiveCompleted &&
+              typeof document !== "undefined" &&
+              (document.hidden || !document.hasFocus())
+            ) {
+              player.current?.pause();
+              setPlaying(false);
+              setVisibilityNotice(true);
+              setControlsVisible(true);
+              return;
+            }
             setPlaying(true);
             setVisibilityNotice(false);
             revealControls(true);
@@ -633,7 +790,7 @@ export default function VideoPlayer({
               className="video-save-pill shrink-0 inline-flex items-center gap-1.5"
               role="status"
               title={
-                completed
+                isEffectiveCompleted
                   ? "เรียนสำเร็จ"
                   : `รับชมแล้ว ${watchedPercent}% (ไม่สามารถกรอข้ามไปข้างหน้าได้)`
               }
@@ -645,10 +802,33 @@ export default function VideoPlayer({
                 ? "กำลังบันทึก"
                 : saveState === "error"
                   ? "บันทึกไม่สำเร็จ"
-                  : completed
+                  : isEffectiveCompleted
                     ? "ดูจบแล้ว 100%"
                     : `รับชม ${watchedPercent}%`}
             </span>
+            {pipSupported && (
+              <button
+                type="button"
+                className="video-control-btn"
+                aria-label={
+                  isInPip
+                    ? "ออกจากโหมดจอเล็ก (Picture-in-Picture)"
+                    : "เปิดโหมดจอเล็ก (Picture-in-Picture)"
+                }
+                title={
+                  isInPip
+                    ? "ออกจากโหมดจอเล็ก (PiP)"
+                    : "เปิดโหมดจอเล็ก (Picture-in-Picture)"
+                }
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void togglePictureInPicture();
+                  revealControls(true);
+                }}
+              >
+                <PictureInPicture2 size={18} />
+              </button>
+            )}
             <button
               type="button"
               className="video-control-btn"

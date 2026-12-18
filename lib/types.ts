@@ -24,6 +24,41 @@ export function normalizeCompanyCode(code?: string | null): string {
   return upper;
 }
 
+export function getUserPrimaryCompany(
+  user:
+    | {
+        company?: string | null;
+        companyId?: string | null;
+        allowedCompanies?: readonly string[] | null;
+      }
+    | null
+    | undefined,
+): string {
+  if (!user) return "";
+  const direct = normalizeCompanyCode(user.companyId || user.company || "");
+  if (direct && direct !== "ALL") return direct;
+  if (Array.isArray(user.allowedCompanies)) {
+    for (const item of user.allowedCompanies) {
+      const code = normalizeCompanyCode(item);
+      if (code && code !== "ALL") return code;
+    }
+  }
+  return "";
+}
+
+export function hasSelectedCompany(
+  user:
+    | {
+        company?: string | null;
+        companyId?: string | null;
+        allowedCompanies?: readonly string[] | null;
+      }
+    | null
+    | undefined,
+): boolean {
+  return Boolean(getUserPrimaryCompany(user));
+}
+
 export function resolveCourseCompany(c: {
   id?: string;
   company?: Company | string;
@@ -143,20 +178,36 @@ export interface CompanyDocument {
   primaryColor?: string;
   borderActive?: string;
   bgActive?: string;
+  certificateSignatoryName?: string;
+  certificateSignatoryTitle?: string;
+  certificateSignatureUrl?: string;
   usersCount?: number;
   coursesCount?: number;
   createdAt?: string | Date;
   updatedAt?: string | Date;
 }
 
+export type AvatarSource = "microsoft" | "custom" | "none";
+
+export function normalizeAvatarSource(value?: unknown): AvatarSource {
+  if (value === "microsoft" || value === "custom") return value;
+  return "none";
+}
+
 export interface User {
   id: string;
-  empId?: string;
-  employeeId?: string;
+  username?: string;
+  empId?: string | null;
+  employeeId?: string | null;
   name: string;
-  email: string;
-  password?: string;
+  email?: string;
+  avatarUrl?: string;
+  avatarSource?: AvatarSource;
+  avatarSyncedAt?: Date | string | null;
+  password?: string | null;
+  hasPassword?: boolean;
   isPasswordSet?: boolean;
+  isActive?: boolean;
   setupPasswordToken?: string | null;
   setupPasswordExpires?: Date | string | null;
   resetToken?: string | null;
@@ -172,6 +223,12 @@ export interface User {
   userPrincipalName?: string;
   jobTitle?: string | null;
   department?: string | null;
+  phone?: string | null;
+  branch?: string | null;
+  managerEmail?: string | null;
+  adminNote?: string | null;
+  lastEmailSentAt?: Date | string | null;
+  lastLoginAt?: Date | string | null;
   createdAt?: Date | string;
   updatedAt?: Date | string;
 }
@@ -216,6 +273,161 @@ export type CourseTargetRole =
   | "manager"
   | "admin"
   | "learner";
+export const DEFAULT_PASSING_SCORE = 70;
+
+export function resolveCoursePassingScore(
+  course?: { passingScore?: number | null } | null,
+): number {
+  const raw = course?.passingScore;
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    const rounded = Math.round(raw);
+    if (rounded >= 1 && rounded <= 100) {
+      return rounded;
+    }
+  }
+  return DEFAULT_PASSING_SCORE;
+}
+
+export const DEFAULT_CERTIFICATE_SIGNATORY_NAME =
+  "ผู้อำนวยการฝ่ายพัฒนาทรัพยากรบุคคล";
+export const DEFAULT_CERTIFICATE_SIGNATORY_TITLE =
+  "Director of People & Culture";
+
+export interface CertificateSnapshot {
+  includeCertificateSignatory?: boolean;
+  signatoryName?: string;
+  signatoryTitle?: string;
+  signatureUrl?: string;
+  issuedAt?: string;
+}
+
+export function resolveCertificateSignatory(input: {
+  snapshot?: {
+    includeCertificateSignatory?: boolean;
+    signatoryName?: string | null;
+    signatoryTitle?: string | null;
+    signatureUrl?: string | null;
+    certificateSnapshot?: CertificateSnapshot | null;
+  } | null;
+  course?: {
+    includeCertificateSignatory?: boolean;
+    certificateSignatoryName?: string | null;
+    certificateSignatoryTitle?: string | null;
+    certificateSignatureUrl?: string | null;
+  } | null;
+  company?: {
+    certificateSignatoryName?: string | null;
+    certificateSignatoryTitle?: string | null;
+    certificateSignatureUrl?: string | null;
+  } | null;
+}): {
+  includeSignatory: boolean;
+  signatoryName: string;
+  signatoryTitle: string;
+  signatureUrl: string;
+  hasCustomSignatory: boolean;
+} {
+  const clean = (v?: string | null) =>
+    typeof v === "string" ? v.trim() : "";
+
+  const snapObj = input.snapshot?.certificateSnapshot;
+  const hasSnapshot = Boolean(
+    snapObj ||
+      typeof input.snapshot?.includeCertificateSignatory === "boolean" ||
+      clean(input.snapshot?.signatoryName) ||
+      clean(input.snapshot?.signatoryTitle) ||
+      clean(input.snapshot?.signatureUrl),
+  );
+
+  // หากใบประกาศฯ มี Snapshot บันทึกไว้แล้ว ณ วันที่ออก ให้ยึดตาม Snapshot นั้นเสมอ (ไม่เปลี่ยนตามการแก้ไขภายหลัง)
+  if (hasSnapshot) {
+    const snapName =
+      clean(snapObj?.signatoryName) || clean(input.snapshot?.signatoryName);
+    const snapTitle =
+      clean(snapObj?.signatoryTitle) || clean(input.snapshot?.signatoryTitle);
+    const snapSig =
+      clean(snapObj?.signatureUrl) || clean(input.snapshot?.signatureUrl);
+    const hasAnySnapData = Boolean(snapName || snapTitle || snapSig);
+    const snapEnabled =
+      typeof snapObj?.includeCertificateSignatory === "boolean"
+        ? snapObj.includeCertificateSignatory
+        : typeof input.snapshot?.includeCertificateSignatory === "boolean"
+          ? input.snapshot.includeCertificateSignatory
+          : hasAnySnapData;
+
+    if (!snapEnabled || !hasAnySnapData) {
+      return {
+        includeSignatory: false,
+        signatoryName: "",
+        signatoryTitle: "",
+        signatureUrl: "",
+        hasCustomSignatory: false,
+      };
+    }
+
+    return {
+      includeSignatory: true,
+      signatoryName: snapName,
+      signatoryTitle: snapTitle,
+      signatureUrl: snapSig,
+      hasCustomSignatory: true,
+    };
+  }
+
+  // หากคอร์สไม่ได้เปิดใช้งานผู้รับรอง (false หรือไม่ได้ระบุและไม่มีข้อมูลผู้รับรอง) ให้ไม่แสดงผู้รับรองและลายเซ็น
+  const courseName = clean(input.course?.certificateSignatoryName);
+  const courseTitle = clean(input.course?.certificateSignatoryTitle);
+  const courseSig = clean(input.course?.certificateSignatureUrl);
+  const hasCourseData = Boolean(courseName || courseTitle || courseSig);
+
+  if (input.course?.includeCertificateSignatory === false) {
+    return {
+      includeSignatory: false,
+      signatoryName: "",
+      signatoryTitle: "",
+      signatureUrl: "",
+      hasCustomSignatory: false,
+    };
+  }
+
+  if (input.course?.includeCertificateSignatory !== true && !hasCourseData) {
+    return {
+      includeSignatory: false,
+      signatoryName: "",
+      signatoryTitle: "",
+      signatureUrl: "",
+      hasCustomSignatory: false,
+    };
+  }
+
+  const companyName = clean(input.company?.certificateSignatoryName);
+  const companyTitle = clean(input.company?.certificateSignatoryTitle);
+  const companySig = clean(input.company?.certificateSignatureUrl);
+
+  const finalName = courseName || companyName;
+  const finalTitle = courseTitle || companyTitle;
+  const finalSig = courseSig || companySig;
+  const hasAnyData = Boolean(finalName || finalTitle || finalSig);
+
+  if (!hasAnyData) {
+    return {
+      includeSignatory: false,
+      signatoryName: "",
+      signatoryTitle: "",
+      signatureUrl: "",
+      hasCustomSignatory: false,
+    };
+  }
+
+  return {
+    includeSignatory: true,
+    signatoryName: finalName,
+    signatoryTitle: finalTitle,
+    signatureUrl: finalSig,
+    hasCustomSignatory: true,
+  };
+}
+
 export interface Course {
   id: string;
   title: string;
@@ -232,6 +444,11 @@ export interface Course {
   icon: CourseIcon;
   level: string;
   targetRole?: CourseTargetRole;
+  passingScore?: number;
+  includeCertificateSignatory?: boolean;
+  certificateSignatoryName?: string;
+  certificateSignatoryTitle?: string;
+  certificateSignatureUrl?: string;
   lessons: Lesson[];
   quiz: Quiz;
   quizzes?: Quiz[];
@@ -255,6 +472,11 @@ export type CourseDraft = Pick<
   companyCode?: string;
   thumbnail?: string;
   targetRole?: CourseTargetRole;
+  passingScore?: number;
+  includeCertificateSignatory?: boolean;
+  certificateSignatoryName?: string;
+  certificateSignatoryTitle?: string;
+  certificateSignatureUrl?: string;
   quizzes?: Quiz[];
   createdAt?: string;
   updatedAt?: string;
@@ -271,6 +493,11 @@ export interface Progress {
   preTestTotal?: number;
   quizScore?: number;
   quizTotal?: number;
+  includeCertificateSignatory?: boolean;
+  signatoryName?: string;
+  signatoryTitle?: string;
+  signatureUrl?: string;
+  certificateSnapshot?: CertificateSnapshot;
   completedAt?: string;
   updatedAt?: string;
 }
@@ -292,6 +519,9 @@ export interface LearnerReportRow {
   empId: string;
   fullName: string;
   email: string;
+  avatarUrl?: string;
+  avatarSource?: AvatarSource;
+  avatarSyncedAt?: Date | string | null;
   department: string;
   company: string;
   courseId: string;
@@ -315,6 +545,9 @@ export interface LearnerEmployeeReport {
   empId: string;
   fullName: string;
   email: string;
+  avatarUrl?: string;
+  avatarSource?: AvatarSource;
+  avatarSyncedAt?: Date | string | null;
   department: string;
   company: string;
   totalCourses: number;
@@ -383,15 +616,26 @@ export interface ProgressUpdate {
   passed?: boolean;
   quizScore?: number;
   quizTotal?: number;
+  includeCertificateSignatory?: boolean;
+  signatoryName?: string;
+  signatoryTitle?: string;
+  signatureUrl?: string;
+  certificateSnapshot?: CertificateSnapshot;
 }
 export interface QuizSubmitResult {
   passed: boolean;
   score: number;
   total: number;
   percent: number;
+  passingScore: number;
   passThreshold: number;
 }
-export type UserReport = PublicUser & { progress: Progress[] };
+export type UserReport = PublicUser & {
+  progress: Progress[];
+  hasLearningHistory?: boolean;
+  canDelete?: boolean;
+  deleteBlockReason?: string;
+};
 export interface Attempt {
   key: string;
   at: Date;

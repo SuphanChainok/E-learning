@@ -2,6 +2,7 @@ import { ClientSecretCredential } from "@azure/identity";
 import { Client } from "@microsoft/microsoft-graph-client";
 import { TokenCredentialAuthenticationProvider } from "@microsoft/microsoft-graph-client/authProviders/azureTokenCredentials";
 import nodemailer from "nodemailer";
+import { saveMicrosoftUserAvatar } from "./avatar.ts";
 
 export interface GraphUser {
   id: string;
@@ -13,10 +14,10 @@ export interface GraphUser {
 }
 
 let cachedGraphClient: Client | null = null;
+let cachedCredential: ClientSecretCredential | null = null;
+let cachedCredentialKey = "";
 
-export function getGraphClient(): Client {
-  if (cachedGraphClient) return cachedGraphClient;
-
+function getAzureClientSecretCredential(): ClientSecretCredential {
   const tenantId = process.env.AZURE_TENANT_ID;
   const clientId = process.env.AZURE_CLIENT_ID;
   const clientSecret = process.env.AZURE_CLIENT_SECRET;
@@ -27,11 +28,35 @@ export function getGraphClient(): Client {
     );
   }
 
-  const credential = new ClientSecretCredential(
+  const key = `${tenantId}:${clientId}:${clientSecret}`;
+  if (cachedCredential && cachedCredentialKey === key) {
+    return cachedCredential;
+  }
+
+  cachedCredential = new ClientSecretCredential(
     tenantId,
     clientId,
     clientSecret,
   );
+  cachedCredentialKey = key;
+  return cachedCredential;
+}
+
+export async function getGraphAppAccessToken(): Promise<string> {
+  const credential = getAzureClientSecretCredential();
+  const tokenResponse = await credential.getToken(
+    "https://graph.microsoft.com/.default",
+  );
+  if (!tokenResponse?.token) {
+    throw new Error("ไม่สามารถขอ App-only Access Token จาก Microsoft Entra ID ได้");
+  }
+  return tokenResponse.token;
+}
+
+export function getGraphClient(): Client {
+  if (cachedGraphClient) return cachedGraphClient;
+
+  const credential = getAzureClientSecretCredential();
 
   const authProvider = new TokenCredentialAuthenticationProvider(credential, {
     scopes: ["https://graph.microsoft.com/.default"],
@@ -91,7 +116,7 @@ export function buildUserBulkWriteOps(users: GraphUser[], now = new Date()) {
             displayName: user.displayName ?? "",
             name: displayName,
             email,
-            userPrincipalName: user.userPrincipalName ?? "",
+            userPrincipalName: (user.userPrincipalName ?? "").trim().toLowerCase(),
             jobTitle: user.jobTitle ?? null,
             department: user.department ?? null,
             updatedAt: now,
@@ -146,10 +171,15 @@ function decodeJwtPayload(token: string): Record<string, unknown> | null {
   }
 }
 
-export async function exchangeMicrosoftCodeForProfile(
+export interface MicrosoftAuthExchangeResult {
+  profile: GraphUser;
+  accessToken: string;
+}
+
+export async function exchangeMicrosoftCodeForAuth(
   code: string,
   redirectUri: string,
-): Promise<GraphUser> {
+): Promise<MicrosoftAuthExchangeResult> {
   const tenantId = process.env.AZURE_TENANT_ID;
   const clientId = process.env.AZURE_CLIENT_ID;
   const clientSecret = process.env.AZURE_CLIENT_SECRET;
@@ -191,11 +221,13 @@ export async function exchangeMicrosoftCodeForProfile(
     );
   }
 
+  const accessToken = tokenData.access_token;
+
   const meRes = await fetch(
     "https://graph.microsoft.com/v1.0/me?$select=id,displayName,mail,userPrincipalName,jobTitle,department",
     {
       headers: {
-        Authorization: `Bearer ${tokenData.access_token}`,
+        Authorization: `Bearer ${accessToken}`,
       },
     },
   );
@@ -203,7 +235,7 @@ export async function exchangeMicrosoftCodeForProfile(
   if (meRes.ok) {
     const profile = (await meRes.json()) as GraphUser;
     if (profile?.id) {
-      return profile;
+      return { profile, accessToken };
     }
   }
 
@@ -222,12 +254,318 @@ export async function exchangeMicrosoftCodeForProfile(
   }
 
   return {
-    id,
-    displayName,
-    mail: email,
-    userPrincipalName: email,
-    jobTitle: null,
-    department: null,
+    accessToken,
+    profile: {
+      id,
+      displayName,
+      mail: email,
+      userPrincipalName: email,
+      jobTitle: null,
+      department: null,
+    },
+  };
+}
+
+export async function exchangeMicrosoftCodeForProfile(
+  code: string,
+  redirectUri: string,
+): Promise<GraphUser> {
+  const { profile } = await exchangeMicrosoftCodeForAuth(code, redirectUri);
+  return profile;
+}
+
+/**
+ * ดึงรูปโปรไฟล์ของผู้ใช้จาก Microsoft Graph API (/v1.0/me/photo/$value)
+ * หากไม่ได้ตั้งรูปไว้ (404) หรือเกิดข้อผิดพลาดจะคืนค่า null อย่างเงียบๆ เพื่อไม่ให้การล็อกอินสะดุด
+ */
+export async function fetchMicrosoftProfilePhoto(
+  accessToken: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ buffer: Buffer; contentType: string } | null> {
+  if (!accessToken || !accessToken.trim()) return null;
+
+  try {
+    const res = await fetchImpl(
+      "https://graph.microsoft.com/v1.0/me/photo/$value",
+      {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+        },
+        signal:
+          typeof AbortSignal !== "undefined" &&
+          typeof AbortSignal.timeout === "function"
+            ? AbortSignal.timeout(8000)
+            : undefined,
+      },
+    );
+
+    if (res.status === 404 || !res.ok) {
+      return null;
+    }
+
+    const arrayBuffer = await res.arrayBuffer();
+    const buffer = Buffer.from(arrayBuffer);
+    if (!buffer.length) return null;
+
+    const contentType = res.headers.get("content-type") || "image/jpeg";
+    return { buffer, contentType };
+  } catch {
+    return null;
+  }
+}
+
+export type MicrosoftUserPhotoResult =
+  | {
+      ok: true;
+      status: 200;
+      buffer: Buffer;
+      contentType: string;
+    }
+  | {
+      ok: false;
+      status: number;
+      code: "NOT_FOUND" | "FORBIDDEN" | "UNAUTHORIZED" | "ERROR";
+      message: string;
+    };
+
+/**
+ * ดึงรูปโปรไฟล์ของผู้ใช้งานรายบุคคลจาก Microsoft Graph API ด้วย App-only Access Token
+ * GET https://graph.microsoft.com/v1.0/users/{azureUserIdOrEmail}/photo/$value
+ */
+export async function fetchMicrosoftUserPhotoById(
+  azureUserIdOrEmail: string,
+  appAccessToken: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<MicrosoftUserPhotoResult> {
+  const target = String(azureUserIdOrEmail || "").trim();
+  if (!target) {
+    return {
+      ok: false,
+      status: 400,
+      code: "ERROR",
+      message: "ไม่พบรหัสผู้ใช้หรืออีเมลสำหรับดึงรูปจาก Microsoft",
+    };
+  }
+  if (!appAccessToken || !appAccessToken.trim()) {
+    return {
+      ok: false,
+      status: 401,
+      code: "UNAUTHORIZED",
+      message: "ไม่พบ Access Token สำหรับเรียก Microsoft Graph API",
+    };
+  }
+
+  try {
+    const res = await fetchImpl(
+      `https://graph.microsoft.com/v1.0/users/${encodeURIComponent(target)}/photo/$value`,
+      {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${appAccessToken}`,
+        },
+        signal:
+          typeof AbortSignal !== "undefined" &&
+          typeof AbortSignal.timeout === "function"
+            ? AbortSignal.timeout(8000)
+            : undefined,
+      },
+    );
+
+    if (res.status === 404) {
+      return {
+        ok: false,
+        status: 404,
+        code: "NOT_FOUND",
+        message: "ไม่พบรูปในบัญชี Microsoft (404)",
+      };
+    }
+
+    if (res.status === 403) {
+      return {
+        ok: false,
+        status: 403,
+        code: "FORBIDDEN",
+        message:
+          "ขาดสิทธิ์ User.Read.All ใน Microsoft Entra ID (กรุณาเพิ่ม Application Permission: User.Read.All และกด Grant admin consent)",
+      };
+    }
+
+    if (res.status === 401) {
+      return {
+        ok: false,
+        status: 401,
+        code: "UNAUTHORIZED",
+        message:
+          "โทเค็น Microsoft Graph ไม่ถูกต้องหรือหมดอายุ กรุณาตรวจสอบ AZURE_CLIENT_SECRET (401)",
+      };
+    }
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        status: res.status,
+        code: "ERROR",
+        message: `ไม่สามารถดึงรูปจาก Microsoft Graph API ได้ (HTTP ${res.status})`,
+      };
+    }
+
+    const arrayBuffer = await res.arrayBuffer();
+    const buffer = Buffer.from(arrayBuffer);
+    if (!buffer.length) {
+      return {
+        ok: false,
+        status: 404,
+        code: "NOT_FOUND",
+        message: "ไม่พบข้อมูลรูปภาพในบัญชี Microsoft",
+      };
+    }
+
+    const contentType = res.headers.get("content-type") || "image/jpeg";
+    return {
+      ok: true,
+      status: 200,
+      buffer,
+      contentType,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      code: "ERROR",
+      message:
+        err instanceof Error
+          ? `เชื่อมต่อ Microsoft Graph API ไม่สำเร็จ: ${err.message}`
+          : "เชื่อมต่อ Microsoft Graph API ไม่สำเร็จ",
+    };
+  }
+}
+
+export interface AzureAvatarSyncUserInput {
+  id: string;
+  azureId?: string;
+  email?: string;
+  userPrincipalName?: string;
+  avatarSource?: string;
+}
+
+export interface AzureAvatarSyncSummary {
+  photosSynced: number;
+  photosSkippedCustom: number;
+  photosMissing: number;
+  photosFailed: number;
+  permissionError: string | null;
+  updatedAvatars: Array<{ userId: string; avatarUrl: string }>;
+}
+
+/**
+ * ซิงค์รูปโปรไฟล์พนักงานจาก Microsoft Graph API แบบ Batch (ควบคุม Concurrency)
+ * - ข้ามผู้ใช้ที่อัปโหลดรูปเอง (avatarSource === "custom")
+ * - หากได้ 200 OK บันทึกเป็น {userId}-ms.jpg และคืนรายการ avatarUrl (/api/avatars/...)
+ * - หากได้ 404 หรือ Error จะข้ามอย่างปลอดภัยและ log สั้นๆ ใน Console
+ */
+export async function syncAzureUserAvatars(
+  users: AzureAvatarSyncUserInput[],
+  appAccessToken: string,
+  options?: {
+    concurrency?: number;
+    fetchImpl?: typeof fetch;
+    savePhoto?: typeof saveMicrosoftUserAvatar;
+    logger?: Pick<Console, "log" | "warn">;
+  },
+): Promise<AzureAvatarSyncSummary> {
+  const concurrency = Math.max(1, Math.min(16, options?.concurrency ?? 8));
+  const fetchImpl = options?.fetchImpl ?? fetch;
+  const savePhoto = options?.savePhoto ?? saveMicrosoftUserAvatar;
+  const logger = options?.logger ?? console;
+
+  let photosSynced = 0;
+  let photosSkippedCustom = 0;
+  let photosMissing = 0;
+  let photosFailed = 0;
+  let permissionError: string | null = null;
+  const updatedAvatars: Array<{ userId: string; avatarUrl: string }> = [];
+
+  const queue: AzureAvatarSyncUserInput[] = [];
+  for (const u of users) {
+    if (!u.id) continue;
+    if (u.avatarSource === "custom") {
+      photosSkippedCustom++;
+      continue;
+    }
+    const graphId = (u.azureId || u.email || u.userPrincipalName || "").trim();
+    if (!graphId) continue;
+    queue.push(u);
+  }
+
+  let cursor = 0;
+  let abortForPermission = false;
+
+  const worker = async () => {
+    while (!abortForPermission) {
+      const idx = cursor++;
+      if (idx >= queue.length) break;
+      const u = queue[idx];
+      const graphId = (u.azureId || u.email || u.userPrincipalName || "").trim();
+      const label = u.email || u.userPrincipalName || u.azureId || u.id;
+
+      const photoRes = await fetchMicrosoftUserPhotoById(
+        graphId,
+        appAccessToken,
+        fetchImpl,
+      );
+
+      if (photoRes.ok) {
+        try {
+          const saved = await savePhoto(u.id, photoRes.buffer);
+          updatedAvatars.push({ userId: u.id, avatarUrl: saved.avatarUrl });
+          photosSynced++;
+        } catch (saveErr) {
+          photosFailed++;
+          logger.warn(
+            `[Azure Sync] Failed to save photo for ${label}: ${
+              saveErr instanceof Error ? saveErr.message : String(saveErr)
+            }`,
+          );
+        }
+        continue;
+      }
+
+      if (photoRes.code === "FORBIDDEN") {
+        permissionError = photoRes.message;
+        abortForPermission = true;
+        photosFailed++;
+        logger.warn(
+          `[Azure Sync] Photo sync aborted for ${label} (403): ${photoRes.message}`,
+        );
+        break;
+      }
+
+      if (photoRes.code === "NOT_FOUND") {
+        photosMissing++;
+        logger.log(`[Azure Sync] No photo for ${label} (404)`);
+      } else {
+        photosFailed++;
+        logger.warn(
+          `[Azure Sync] Photo fetch failed for ${label} (${photoRes.status}): ${photoRes.message}`,
+        );
+      }
+    }
+  };
+
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, Math.max(1, queue.length)) }, () =>
+      worker(),
+    ),
+  );
+
+  return {
+    photosSynced,
+    photosSkippedCustom,
+    photosMissing,
+    photosFailed,
+    permissionError,
+    updatedAvatars,
   };
 }
 

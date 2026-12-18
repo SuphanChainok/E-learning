@@ -15,6 +15,7 @@ import {
   AlertCircle,
 } from "lucide-react";
 import { formatFileSize } from "../../lib/types";
+import { buildPdfProxyFetchUrl } from "../../lib/pdf-progress";
 
 export interface ProtectedPdfModalProps {
   isOpen: boolean;
@@ -245,7 +246,22 @@ export default function ProtectedPdfModal({
         const pdfjsLib = await import("pdfjs-dist/legacy/build/pdf.mjs");
         pdfjsLib.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
 
-        const res = await fetch(pdfUrl, { credentials: "same-origin" });
+        const token =
+          typeof window !== "undefined"
+            ? window.localStorage.getItem("aag_auth_token") || ""
+            : "";
+        const headers: Record<string, string> = {
+          "bypass-tunnel-reminder": "true",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        };
+
+        let res = await fetch(buildPdfProxyFetchUrl(pdfUrl), {
+          credentials: "same-origin",
+          headers,
+        });
+        if (!res.ok && pdfUrl.startsWith("/")) {
+          res = await fetch(pdfUrl, { credentials: "same-origin", headers });
+        }
         if (!res.ok) {
           throw new Error(`ไม่สามารถเปิดเอกสารได้ (HTTP ${res.status})`);
         }

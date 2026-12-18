@@ -125,7 +125,7 @@ test("GET /api/admin/permissions enforces auth & admin role and filters users cl
   // Admin -> 200 with search filter
   const adminToken = signSession(adminUser.id, "admin");
   const searchReq = new NextRequest(
-    `http://localhost:3000/api/admin/permissions?search=${encodeURIComponent(learnerUser.email)}`,
+    `http://localhost:3000/api/admin/permissions?search=${encodeURIComponent(learnerUser.email ?? "")}`,
     { headers: { Authorization: `Bearer ${adminToken}` } },
   );
   const searchRes = await GET(searchReq);
@@ -385,7 +385,7 @@ test("PATCH /api/admin/permissions updates assignedCourses (specific, empty lock
 
     const getRes = await GET(
       new NextRequest(
-        `http://localhost:3000/api/admin/permissions?search=${encodeURIComponent(targetUser.email)}`,
+        `http://localhost:3000/api/admin/permissions?search=${encodeURIComponent(targetUser.email ?? "")}`,
         { headers: { Authorization: `Bearer ${adminToken}` } },
       ),
     );
@@ -601,7 +601,7 @@ test("Revoking company permission in PATCH /api/admin/permissions prunes assigne
 
     const permGetRes = await GET(
       new NextRequest(
-        `http://localhost:3000/api/admin/permissions?search=${encodeURIComponent(targetUser.email)}`,
+        `http://localhost:3000/api/admin/permissions?search=${encodeURIComponent(targetUser.email ?? "")}`,
         { headers: { Authorization: `Bearer ${adminToken}` } },
       ),
     );

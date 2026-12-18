@@ -35,6 +35,9 @@ export interface CompanyItem {
   bannerUrl?: string;
   themeColor?: string;
   primaryColor?: string;
+  certificateSignatoryName?: string;
+  certificateSignatoryTitle?: string;
+  certificateSignatureUrl?: string;
   usersCount?: number;
   coursesCount?: number;
   createdAt?: string;
@@ -48,6 +51,8 @@ interface CompanyContextType {
   dynamicCompanies: CompanyItem[];
   allowedCompanies: Company[];
   canSwitch: boolean;
+  companiesLoaded: boolean;
+  deletedCompanyCode: string | null;
   refreshCompanies: () => Promise<void>;
   courseCount: number | null;
   setCourseCount: (count: number, company?: Company) => void;
@@ -69,6 +74,7 @@ export function CompanyProvider({
 }) {
   const [activeCompany, setActiveCompanyState] = useState<Company>("AGE");
   const [dynamicCompanies, setDynamicCompanies] = useState<CompanyItem[]>([]);
+  const [companiesLoaded, setCompaniesLoaded] = useState(false);
   const [courseCountsByCompany, setCourseCountsByCompany] = useState<
     Record<string, number>
   >(() => {
@@ -130,6 +136,21 @@ export function CompanyProvider({
             headers,
           },
         );
+        if (res.status === 404) {
+          const errData = await res.json().catch(() => null);
+          if (errData?.code === "COMPANY_DELETED" && typeof window !== "undefined") {
+            window.dispatchEvent(
+              new CustomEvent("aag:company-deleted", {
+                detail: {
+                  deletedCompany: errData.deletedCompany || target,
+                  hasOtherCompanies: errData.hasOtherCompanies ?? true,
+                  availableCompaniesCount: errData.availableCompaniesCount ?? 1,
+                },
+              }),
+            );
+          }
+          return;
+        }
         if (!res.ok) return;
         const data = await res.json().catch(() => null);
         if (data && Array.isArray(data.courses)) {
@@ -164,6 +185,7 @@ export function CompanyProvider({
             id: normalizeCompanyCode(c.id) || c.id,
           })),
         );
+        setCompaniesLoaded(true);
       }
     } catch (e) {
       console.warn("Failed to fetch companies:", e);
@@ -340,6 +362,14 @@ export function CompanyProvider({
   }, [activeCompany, dynamicCompanies]);
 
   const normalizedActiveKey = normalizeCompanyCode(activeCompany) || "AGE";
+  const deletedCompanyCode = useMemo<string | null>(() => {
+    if (!companiesLoaded) return null;
+    if (!normalizedActiveKey || normalizedActiveKey === "ALL") return null;
+    return allCompanyIds.includes(normalizedActiveKey as Company)
+      ? null
+      : normalizedActiveKey;
+  }, [companiesLoaded, normalizedActiveKey, allCompanyIds]);
+
   const courseCount =
     typeof courseCountsByCompany[normalizedActiveKey] === "number"
       ? courseCountsByCompany[normalizedActiveKey]
@@ -354,6 +384,8 @@ export function CompanyProvider({
       dynamicCompanies,
       allowedCompanies,
       canSwitch,
+      companiesLoaded,
+      deletedCompanyCode,
       refreshCompanies,
       courseCount,
       setCourseCount,
@@ -367,6 +399,8 @@ export function CompanyProvider({
       dynamicCompanies,
       allowedCompanies,
       canSwitch,
+      companiesLoaded,
+      deletedCompanyCode,
       refreshCompanies,
       courseCount,
       setCourseCount,
@@ -392,6 +426,8 @@ export function useCompany(): CompanyContextType {
       dynamicCompanies: [],
       allowedCompanies: [...COMPANIES],
       canSwitch: true,
+      companiesLoaded: false,
+      deletedCompanyCode: null,
       refreshCompanies: async () => { },
       courseCount: null,
       setCourseCount: () => { },

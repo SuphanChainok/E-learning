@@ -61,6 +61,7 @@ import Sidebar, { type NavItem } from "../../../components/layout/Sidebar";
 import FullScreenLoader from "../../../components/common/FullScreenLoader";
 import AccessDeniedState from "../../../components/common/AccessDeniedState";
 import ProfileModal from "../../../components/modals/ProfileModal";
+import UserAvatar from "../../../components/common/UserAvatar";
 
 interface PermissionCourseItem {
   id: string;
@@ -78,6 +79,8 @@ interface PermissionUserRow {
   empId: string;
   name: string;
   email: string;
+  avatarUrl?: string;
+  avatarSource?: "microsoft" | "custom" | "none";
   role: "admin" | "manager" | "employee";
   company: string;
   department: string;
@@ -425,7 +428,11 @@ function AdminPermissionsContent({
 
       const isSelf =
         userId === user.id ||
-        targetUser.email.toLowerCase() === user.email.toLowerCase();
+        Boolean(
+          targetUser.email &&
+            user.email &&
+            targetUser.email.toLowerCase() === user.email.toLowerCase(),
+        );
       if (isSelf) {
         setUser({ ...user, permissions: clean });
       }
@@ -532,7 +539,11 @@ function AdminPermissionsContent({
 
       const isSelf =
         userId === user.id ||
-        targetUser.email.toLowerCase() === user.email.toLowerCase();
+        Boolean(
+          targetUser.email &&
+            user.email &&
+            targetUser.email.toLowerCase() === user.email.toLowerCase(),
+        );
       if (isSelf) {
         setUser({
           ...user,
@@ -753,7 +764,11 @@ function AdminPermissionsContent({
 
       const isSelf =
         userId === user.id ||
-        targetUser.email.toLowerCase() === user.email.toLowerCase();
+        Boolean(
+          targetUser.email &&
+            user.email &&
+            targetUser.email.toLowerCase() === user.email.toLowerCase(),
+        );
       if (isSelf) {
         setUser({ ...user, assignedCourses: clean });
       }
@@ -1062,7 +1077,11 @@ function AdminPermissionsContent({
         (u) =>
           targetIdSet.has(u.id) &&
           (u.id === user.id ||
-            u.email.toLowerCase() === user.email.toLowerCase()),
+            Boolean(
+              u.email &&
+                user.email &&
+                u.email.toLowerCase() === user.email.toLowerCase(),
+            )),
       );
       if (includesSelf) {
         setUser({ ...user, permissions: clean });
@@ -1220,6 +1239,7 @@ function AdminPermissionsContent({
           fallback={fallback}
           navigate={handleNavigate}
           openProfileModal={() => setProfileModalOpen(true)}
+          onLogout={handleLogout}
           isCollapsed={isSidebarCollapsed}
         />
 
@@ -1450,15 +1470,16 @@ function AdminPermissionsContent({
                                   className="!mt-1.5 !mb-0 !mx-0 !w-4 !h-4 !p-0 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer shrink-0 accent-emerald-600"
                                 />
 
-                                <span
-                                  className={`w-8 h-8 rounded-xl text-xs font-bold flex items-center justify-center shrink-0 ${
+                                <UserAvatar
+                                  src={rowUser.avatarUrl}
+                                  name={rowUser.name}
+                                  initialsLength={1}
+                                  className={`w-8 h-8 text-xs font-bold shrink-0 ${
                                     unlockedCount === totalFlowCount
                                       ? "bg-emerald-700 text-white shadow-2xs"
                                       : "bg-emerald-100 text-emerald-800"
                                   }`}
-                                >
-                                  {rowUser.name.charAt(0).toUpperCase()}
-                                </span>
+                                />
 
                                 <div className="min-w-0 flex-1">
                                   <h2 className="m-0 text-sm font-extrabold text-slate-900 truncate leading-snug">

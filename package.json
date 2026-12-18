@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "next dev -H 0.0.0.0",
     "build": "next build --webpack",
+    "build:clean": "node -e \"import('node:fs').then(fs => { for (const d of ['.next', '.next-build']) fs.rmSync(d, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }); })\" && next build --webpack",
     "start": "next start -H 0.0.0.0 -p 3000",
     "lint": "next lint",
     "test": "tsx --test tests/*.test.ts",

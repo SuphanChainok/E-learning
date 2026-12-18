@@ -18,11 +18,23 @@ import {
   KeyRound,
   UserCheck,
 } from "lucide-react";
-import { PublicUser, COMPANIES_INFO, getRoleLabel } from "../../lib/types";
+import {
+  PublicUser,
+  COMPANIES_INFO,
+  getRoleLabel,
+  hasSelectedCompany,
+} from "../../lib/types";
+import CompanyDeletedScreen from "../../components/common/CompanyDeletedScreen";
+import AvatarManager from "../../components/profile/AvatarManager";
 
 export default function ProfilePage() {
   const [user, setUser] = useState<PublicUser | null>(null);
   const [loading, setLoading] = useState(true);
+  const [companyDeleted, setCompanyDeleted] = useState<{
+    deletedCompany: string;
+    hasOtherCompanies: boolean;
+    availableCompaniesCount: number;
+  } | null>(null);
   const [activeTab, setActiveTab] = useState<"edit" | "password">("edit");
 
   // State สำหรับฟอร์มแก้ไขข้อมูลส่วนตัว
@@ -39,18 +51,30 @@ export default function ProfilePage() {
 
   // ดึงข้อมูลเซสชันผู้ใช้ปัจจุบัน
   useEffect(() => {
-    fetch("/api/auth/session")
-      .then((res) => res.json())
-      .then((data) => {
+    fetch("/api/auth/session", { credentials: "same-origin", cache: "no-store" })
+      .then(async (res) => ({ status: res.status, data: await res.json() }))
+      .then(({ status, data }) => {
+        if (status === 404 && data?.code === "COMPANY_DELETED") {
+          setCompanyDeleted({
+            deletedCompany: String(data.deletedCompany || ""),
+            hasOtherCompanies: data.hasOtherCompanies ?? true,
+            availableCompaniesCount: data.availableCompaniesCount ?? 1,
+          });
+          return;
+        }
         if (!data.user) {
-          window.location.href = "/";
+          window.location.replace("/");
+          return;
+        }
+        if (!hasSelectedCompany(data.user)) {
+          window.location.replace("/onboarding/select-company");
           return;
         }
         setUser(data.user);
         setName(data.user.name || "");
       })
       .catch(() => {
-        window.location.href = "/";
+        window.location.replace("/");
       })
       .finally(() => {
         setLoading(false);
@@ -127,6 +151,16 @@ export default function ProfilePage() {
     }
   }
 
+  if (companyDeleted) {
+    return (
+      <CompanyDeletedScreen
+        deletedCompany={companyDeleted.deletedCompany}
+        hasOtherCompanies={companyDeleted.hasOtherCompanies}
+        availableCompaniesCount={companyDeleted.availableCompaniesCount}
+      />
+    );
+  }
+
   if (loading) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
@@ -175,12 +209,16 @@ export default function ProfilePage() {
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           {/* Card: ข้อมูลส่วนตัว (Profile Overview) */}
           <div className="lg:col-span-1 bg-white border border-slate-200/90 rounded-3xl p-6 shadow-xs flex flex-col items-center text-center">
-            {/* Avatar Circle */}
-            <div className="relative w-24 h-24 rounded-full bg-gradient-to-br from-emerald-600 to-teal-800 text-white flex items-center justify-center text-3xl font-bold shadow-md mb-4 border-4 border-white">
-              {user.name ? user.name.slice(0, 2).toUpperCase() : "AG"}
-              <div className="absolute bottom-0 right-0 w-6 h-6 bg-emerald-500 border-2 border-white rounded-full flex items-center justify-center">
-                <CheckCircle2 size={14} className="text-white" />
-              </div>
+            {/* Avatar & Photo Manager */}
+            <div className="w-full mb-3">
+              <AvatarManager
+                user={user}
+                onAvatarUpdated={(avatarUrl, avatarSource) =>
+                  setUser((prev) =>
+                    prev ? { ...prev, avatarUrl, avatarSource } : prev,
+                  )
+                }
+              />
             </div>
 
             <h2 className="text-xl font-bold text-slate-900">{user.name}</h2>

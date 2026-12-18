@@ -2,12 +2,14 @@ import mongoose, { Schema, type Document, type Model } from "mongoose";
 
 export interface IUser extends Document {
   id: string;
+  username?: string;
   empId?: string;
   employeeId?: string;
   name: string;
-  email: string;
-  password?: string;
+  email?: string;
+  password?: string | null;
   isPasswordSet: boolean;
+  isActive?: boolean;
   setupPasswordToken?: string | null;
   setupPasswordExpires?: Date | null;
   resetToken?: string | null;
@@ -23,6 +25,12 @@ export interface IUser extends Document {
   userPrincipalName?: string;
   jobTitle?: string | null;
   department?: string | null;
+  phone?: string | null;
+  branch?: string | null;
+  managerEmail?: string | null;
+  adminNote?: string | null;
+  lastEmailSentAt?: Date | null;
+  lastLoginAt?: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -30,18 +38,29 @@ export interface IUser extends Document {
 const UserSchema = new Schema<IUser>(
   {
     id: { type: String, required: true, unique: true, trim: true },
+    username: {
+      type: String,
+      unique: true,
+      sparse: true,
+      trim: true,
+      lowercase: true,
+      default: undefined,
+    },
     empId: { type: String, trim: true },
     employeeId: { type: String, trim: true },
     name: { type: String, required: true, trim: true },
     email: {
       type: String,
-      required: true,
+      required: false,
       unique: true,
+      sparse: true,
       trim: true,
       lowercase: true,
+      default: undefined,
     },
     password: { type: String, default: undefined },
     isPasswordSet: { type: Boolean, default: false },
+    isActive: { type: Boolean, default: true },
     setupPasswordToken: { type: String, default: null },
     setupPasswordExpires: { type: Date, default: null },
     resetToken: { type: String, default: null },
@@ -60,6 +79,12 @@ const UserSchema = new Schema<IUser>(
     userPrincipalName: { type: String, lowercase: true, trim: true },
     jobTitle: { type: String, default: null },
     department: { type: String, default: null },
+    phone: { type: String, trim: true, default: null },
+    branch: { type: String, trim: true, default: null },
+    managerEmail: { type: String, trim: true, lowercase: true, default: null },
+    adminNote: { type: String, default: null },
+    lastEmailSentAt: { type: Date, default: null },
+    lastLoginAt: { type: Date, default: null },
   },
   {
     collection: "users",

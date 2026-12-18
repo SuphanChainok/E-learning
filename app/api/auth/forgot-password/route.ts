@@ -1,100 +1,136 @@
 import { NextResponse, type NextRequest } from "next/server";
-import nodemailer from "nodemailer";
-import { createPasswordResetToken, throttle } from "../../../../lib/store.ts";
+import {
+  createPasswordResetToken,
+  recordUserLastEmailSent,
+  throttle,
+} from "../../../../lib/store.ts";
+import {
+  buildPasswordLinkEmailHtml,
+  resolveAppBaseUrl,
+  sendProjectEmail,
+} from "../../../../lib/mailer.ts";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function POST(req: NextRequest) {
+  let searchedEmail = "";
   try {
-    const body = await req.json();
-    const email = String(body.email || "").trim().toLowerCase();
+    const body = await req.json().catch(() => ({}));
+    const email = String(body?.email || "")
+      .trim()
+      .toLowerCase();
+    searchedEmail = email;
+
+    console.log(
+      `[ForgotPassword] เริ่มคำขอลืมรหัสผ่าน -> ค้นหาอีเมล: "${email}"`,
+    );
 
     if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      return NextResponse.json({ error: "กรุณาระบุอีเมลให้ถูกต้อง" }, { status: 400 });
+      console.warn(`[ForgotPassword] รูปแบบอีเมลไม่ถูกต้อง -> email="${email}"`);
+      return NextResponse.json(
+        { ok: false, error: "กรุณาระบุอีเมลให้ถูกต้อง" },
+        { status: 400 },
+      );
     }
 
     if (!(await throttle(email))) {
+      console.warn(
+        `[ForgotPassword] เกินอัตราคำขอ (rate-limited) -> email="${email}"`,
+      );
       return NextResponse.json(
-        { error: "มีการร้องขอหลายครั้งเกินไป กรุณารอ 15 นาที" },
+        { ok: false, error: "มีการร้องขอหลายครั้งเกินไป กรุณารอ 15 นาที" },
         { status: 429 },
       );
     }
 
     const resetData = await createPasswordResetToken(email);
 
-    // แม้ไม่มีผู้ใช้ในระบบ ก็ส่งข้อความสำเร็จเพื่อความปลอดภัย (Prevent User Enumeration)
     if (!resetData) {
-      return NextResponse.json({
-        ok: true,
-        message: "หากอีเมลนี้มีอยู่ในระบบ ลิงก์สำหรับตั้งรหัสผ่านใหม่จะถูกส่งไปยังกล่องข้อความของคุณ",
-      });
+      console.log(
+        `[ForgotPassword] ไม่พบอีเมล "${email}" ในฐานข้อมูล -> ไม่ส่งอีเมล`,
+      );
+      return NextResponse.json(
+        {
+          ok: true,
+          emailSent: false,
+          message:
+            "หากอีเมลนี้มีอยู่ในระบบ ลิงก์สำหรับตั้งรหัสผ่านใหม่จะถูกส่งไปยังกล่องข้อความของคุณ",
+        },
+        { status: 200, headers: { "Cache-Control": "no-store" } },
+      );
     }
 
     const { token, user } = resetData;
-    const origin =
-      req.headers.get("origin") ||
-      process.env.NEXTAUTH_URL ||
-      process.env.NEXT_PUBLIC_SITE_URL ||
-      "http://localhost:3000";
-    const resetUrl = `${origin.replace(/\/+$/, "")}/reset-password/${token}`;
 
-    const gmailUser = process.env.GMAIL_USER?.trim();
-    const gmailPass = process.env.GMAIL_APP_PASSWORD?.trim();
-
-    if (gmailUser && gmailPass) {
-      const transporter = nodemailer.createTransport({
-        service: "gmail",
-        auth: {
-          user: gmailUser,
-          pass: gmailPass,
+    if (user.isActive === false) {
+      console.log(
+        `[ForgotPassword] พบบัญชี userId="${user.id}" email="${user.email}" แต่บัญชีถูกปิดใช้งาน (isActive=false) -> ไม่ส่งอีเมล`,
+      );
+      return NextResponse.json(
+        {
+          ok: false,
+          error:
+            "บัญชีผู้ใช้งานนี้ถูกปิดการใช้งานชั่วคราว กรุณาติดต่อผู้ดูแลระบบ",
         },
-      });
-
-      const htmlContent = `
-        <div style="font-family: 'Segoe UI', Tahoma, sans-serif; max-width: 540px; margin: 0 auto; padding: 28px; border: 1px solid #e2e8f0; border-radius: 16px; background: #ffffff; color: #0f172a;">
-          <h2 style="color: #064e3b; margin: 0 0 12px; font-size: 22px;">AAG+ Learning Platform</h2>
-          <p style="font-size: 15px; color: #334155; line-height: 1.6; margin: 0 0 16px;">
-            สวัสดีคุณ <strong>${user.name || email}</strong>,
-          </p>
-          <p style="font-size: 14px; color: #475569; line-height: 1.6; margin: 0 0 24px;">
-            เราได้รับคำขอรีเซ็ตรหัสผ่านสำหรับบัญชีผู้ใช้งานของคุณ คุณสามารถคลิกปุ่มด้านล่างเพื่อกำหนดรหัสผ่านใหม่:
-          </p>
-          <div style="text-align: center; margin: 28px 0;">
-            <a href="${resetUrl}" style="background-color: #047857; color: #ffffff; text-decoration: none; padding: 14px 28px; border-radius: 12px; font-weight: 600; font-size: 15px; display: inline-block; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.1);">
-              ตั้งรหัสผ่านใหม่
-            </a>
-          </div>
-          <p style="font-size: 13px; color: #64748b; margin: 24px 0 8px;">
-            หรือคัดลอกลิงก์นี้ไปวางในเบราว์เซอร์:
-          </p>
-          <p style="font-size: 12px; word-break: break-all; color: #0284c7; background: #f8fafc; padding: 10px; border-radius: 8px; border: 1px solid #e2e8f0;">
-            ${resetUrl}
-          </p>
-          <hr style="border: none; border-top: 1px solid #f1f5f9; margin: 24px 0;" />
-          <p style="font-size: 12px; color: #94a3b8; margin: 0;">
-            * ลิงก์นี้มีอายุการใช้งาน <strong>1 ชั่วโมง</strong> หากคุณไม่ได้ส่งคำขอนี้ สามารถละเว้นอีเมลนี้ได้อย่างปลอดภัย
-          </p>
-        </div>
-      `;
-
-      await transporter.sendMail({
-        from: `"AAG+ Learning" <${gmailUser}>`,
-        to: email,
-        subject: "[AAG+ Learning] ลิงก์สำหรับตั้งรหัสผ่านใหม่",
-        text: `กรุณาคลิกลิงก์เพื่อตั้งรหัสผ่านใหม่: ${resetUrl} (หมดอายุใน 1 ชั่วโมง)`,
-        html: htmlContent,
-      });
+        { status: 403, headers: { "Cache-Control": "no-store" } },
+      );
     }
 
-    return NextResponse.json({
-      ok: true,
-      message: "ระบบได้ส่งลิงก์สำหรับตั้งรหัสผ่านใหม่ไปยังอีเมลของคุณเรียบร้อยแล้ว",
+    const recipientEmail = (
+      user.email ||
+      user.userPrincipalName ||
+      email
+    )
+      .trim()
+      .toLowerCase();
+
+    console.log(
+      `[ForgotPassword] พบผู้ใช้ใน DB -> userId="${user.id}" dbEmail="${user.email}" azureId="${user.azureId || "-"}" เข้าเงื่อนไขส่งเมลไปยัง "${recipientEmail}"`,
+    );
+
+    const baseUrl = resolveAppBaseUrl(req);
+    const resetUrl = `${baseUrl}/reset-password/${encodeURIComponent(token)}`;
+
+    const mailResult = await sendProjectEmail({
+      to: recipientEmail,
+      subject: "[AGE Group Learning] ลิงก์สำหรับตั้งรหัสผ่านใหม่",
+      text: `สวัสดีคุณ ${user.name || recipientEmail}\n\nกรุณาคลิกลิงก์เพื่อตั้งรหัสผ่านใหม่ (หมดอายุใน 60 นาที):\n${resetUrl}`,
+      html: buildPasswordLinkEmailHtml({
+        userName: user.name || recipientEmail,
+        actionUrl: resetUrl,
+        mode: "reset",
+        expiresMinutes: 60,
+      }),
+      tag: "Forgot Password",
+      debugLink: resetUrl,
     });
-  } catch (error) {
-    console.error("Forgot password API error:", error);
+
+    const sentAt = await recordUserLastEmailSent(user.id);
+
     return NextResponse.json(
-      { error: "เกิดข้อผิดพลาดในการดำเนินการ กรุณาลองใหม่อีกครั้ง" },
+      {
+        ok: true,
+        emailSent: mailResult.sent,
+        lastEmailSentAt: sentAt.toISOString(),
+        message:
+          "ระบบได้ส่งลิงก์สำหรับตั้งรหัสผ่านใหม่ไปยังอีเมลของคุณเรียบร้อยแล้ว",
+      },
+      { status: 200, headers: { "Cache-Control": "no-store" } },
+    );
+  } catch (error) {
+    console.error(
+      `[ForgotPassword] เกิดข้อผิดพลาดในการส่งลิงก์รีเซ็ตรหัสผ่าน -> email="${searchedEmail}"`,
+      error,
+    );
+    return NextResponse.json(
+      {
+        ok: false,
+        error:
+          error instanceof Error
+            ? `เกิดข้อผิดพลาดในการส่งอีเมลรีเซ็ตรหัสผ่าน: ${error.message}`
+            : "เกิดข้อผิดพลาดในการดำเนินการ กรุณาลองใหม่อีกครั้ง",
+      },
       { status: 500 },
     );
   }

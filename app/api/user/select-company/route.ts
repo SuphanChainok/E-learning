@@ -61,22 +61,44 @@ export async function POST(req: NextRequest) {
       const target = store.users.find((u: User) => u.id === sessionData.id);
       if (target) {
         target.company = selectedCompany;
+        target.companyId = selectedCompany;
         target.allowedCompanies = [selectedCompany];
       }
     } else {
       const db = await database();
       await db.collection("users").updateOne(
-        { id: sessionData.id },
-        { $set: { company: selectedCompany, allowedCompanies: [selectedCompany], updatedAt: new Date() } },
+        { $or: [{ id: sessionData.id }, { azureId: sessionData.id }] },
+        {
+          $set: {
+            company: selectedCompany,
+            companyId: selectedCompany,
+            allowedCompanies: [selectedCompany],
+            updatedAt: new Date(),
+          },
+        },
       );
     }
 
-    const res = NextResponse.json({ ok: true, company: selectedCompany });
-    res.cookies.set("aag_session", signSession(sessionData.id, sessionData.role), {
+    const refreshedToken = signSession(
+      sessionData.id,
+      sessionData.role,
+      selectedCompany,
+    );
+    const fwdProto = req.headers.get("x-forwarded-proto")?.split(",")[0]?.trim();
+    const isSecure = fwdProto
+      ? fwdProto === "https"
+      : new URL(req.url).protocol === "https:";
+
+    const res = NextResponse.json(
+      { ok: true, company: selectedCompany, token: refreshedToken },
+      { status: 200, headers: { "Cache-Control": "no-store" } },
+    );
+    res.cookies.set("aag_session", refreshedToken, {
       httpOnly: true,
-      secure: req.url.startsWith("https"),
+      secure: isSecure,
       sameSite: "lax",
       maxAge: 7 * 24 * 60 * 60,
+      expires: new Date(Date.now() + 7 * 86400000),
       path: "/",
     });
 
@@ -86,6 +108,51 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "เกิดข้อผิดพลาดในการบันทึกบริษัท" },
       { status: 500 },
+    );
+  }
+}
+
+/**
+ * ล้างค่าบริษัทเก่าที่ถูกลบออกจาก Session Cookie ทันที (ให้มี hasCompany: false เพื่อไปเลือกบริษัทใหม่)
+ */
+export async function DELETE(req: NextRequest) {
+  try {
+    const cookieToken = req.cookies.get("aag_session")?.value || "";
+    const authHeader = req.headers.get("authorization") || "";
+    const bearerToken = authHeader.toLowerCase().startsWith("bearer ")
+      ? authHeader.slice(7).trim()
+      : "";
+    const sessionData = readSessionPayload(cookieToken || bearerToken);
+    if (!sessionData?.id) {
+      return NextResponse.json(
+        { ok: true },
+        { status: 200, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+
+    const clearedToken = signSession(sessionData.id, sessionData.role, null);
+    const fwdProto = req.headers.get("x-forwarded-proto")?.split(",")[0]?.trim();
+    const isSecure = fwdProto
+      ? fwdProto === "https"
+      : new URL(req.url).protocol === "https:";
+
+    const res = NextResponse.json(
+      { ok: true, token: clearedToken },
+      { status: 200, headers: { "Cache-Control": "no-store" } },
+    );
+    res.cookies.set("aag_session", clearedToken, {
+      httpOnly: true,
+      secure: isSecure,
+      sameSite: "lax",
+      maxAge: 7 * 24 * 60 * 60,
+      expires: new Date(Date.now() + 7 * 86400000),
+      path: "/",
+    });
+    return res;
+  } catch {
+    return NextResponse.json(
+      { ok: true },
+      { status: 200, headers: { "Cache-Control": "no-store" } },
     );
   }
 }

@@ -50,6 +50,7 @@ export interface AdminViewProps {
   busy: boolean;
   uploadingIndex: number | null;
   uploadStatus: string;
+  uploadProgress?: number | null;
   uploadCoverImage?: (
     file: File,
   ) => Promise<{ ok: boolean; url: string; filename: string }>;
@@ -94,6 +95,7 @@ export default function AdminView({
   busy,
   uploadingIndex,
   uploadStatus,
+  uploadProgress,
   uploadCoverImage,
   saveCourse,
   removeCourse,
@@ -160,6 +162,7 @@ export default function AdminView({
         busy={busy}
         uploadingIndex={uploadingIndex}
         uploadStatus={uploadStatus}
+        uploadProgress={uploadProgress}
         uploadCoverImage={uploadCoverImage}
         saveCourse={saveCourse}
         autoFillCourseTemplate={autoFillCourseTemplate}
@@ -458,6 +461,10 @@ export default function AdminView({
                           <span className="inline-flex items-center gap-1">
                             <Clock size={12} className="text-gray-400" />
                             {c.duration} นาที
+                          </span>
+                          <span>•</span>
+                          <span className="inline-flex items-center gap-1 font-medium text-emerald-700">
+                            เกณฑ์ผ่าน {c.passingScore ?? 70}%
                           </span>
                         </div>
                       </div>

@@ -1,5 +1,6 @@
 import { courseProgress, normalizeProgress } from "./course-progress.ts";
 import {
+  normalizeAvatarSource,
   normalizeCompanyCode,
   normalizeRole,
   resolveCourseCompany,
@@ -303,6 +304,8 @@ export function buildLearnerReports(
     const fullName =
       user.name || user.displayName || user.userPrincipalName || "ผู้ใช้งาน";
     const email = user.email || user.userPrincipalName || "";
+    const avatarUrl = typeof user.avatarUrl === "string" ? user.avatarUrl.trim() : "";
+    const avatarSource = normalizeAvatarSource(user.avatarSource);
     const department = String(user.department || "").trim();
     const userComp = getUserStrictCompany(user);
 
@@ -448,6 +451,8 @@ export function buildLearnerReports(
         empId,
         fullName,
         email,
+        avatarUrl,
+        avatarSource,
         department,
         company: targetCompany,
         courseId: course.id,
@@ -517,6 +522,8 @@ export function buildLearnerReports(
       empId,
       fullName,
       email,
+      avatarUrl,
+      avatarSource,
       department,
       company: targetCompany,
       totalCourses,

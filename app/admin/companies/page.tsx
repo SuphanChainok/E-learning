@@ -20,6 +20,7 @@ import {
   X,
   AlertTriangle,
   CheckCircle2,
+  PenTool,
 } from "lucide-react";
 import { isAdminRole, type PublicUser } from "../../../lib/types.ts";
 import { hasPermission } from "../../../lib/permissions";
@@ -36,6 +37,9 @@ export interface CompanyRow {
   banner?: string;
   bannerUrl?: string;
   themeColor?: "emerald" | "amber" | "teal" | "blue" | "purple";
+  certificateSignatoryName?: string;
+  certificateSignatoryTitle?: string;
+  certificateSignatureUrl?: string;
   usersCount?: number;
   coursesCount?: number;
   createdAt?: string;
@@ -95,6 +99,11 @@ export default function AdminCompaniesPage() {
   const [themeColor, setThemeColor] = useState<"emerald" | "amber" | "teal" | "blue" | "purple">("emerald");
   const [banner, setBanner] = useState("");
   const [logo, setLogo] = useState("");
+  const [certificateSignatoryName, setCertificateSignatoryName] = useState("");
+  const [certificateSignatoryTitle, setCertificateSignatoryTitle] = useState("");
+  const [certificateSignatureUrl, setCertificateSignatureUrl] = useState("");
+  const [uploadingSignature, setUploadingSignature] = useState(false);
+  const [deletingSignature, setDeletingSignature] = useState(false);
   const [saving, setSaving] = useState(false);
   const [modalError, setModalError] = useState("");
 
@@ -105,6 +114,7 @@ export default function AdminCompaniesPage() {
 
   const bannerFileInputRef = useRef<HTMLInputElement>(null);
   const logoFileInputRef = useRef<HTMLInputElement>(null);
+  const signatureFileInputRef = useRef<HTMLInputElement>(null);
 
   // โหลดข้อมูลบริษัทและเช็คสิทธิ์ Admin
   const loadData = async () => {
@@ -154,6 +164,9 @@ export default function AdminCompaniesPage() {
     setThemeColor("emerald");
     setBanner("");
     setLogo("");
+    setCertificateSignatoryName("");
+    setCertificateSignatoryTitle("");
+    setCertificateSignatureUrl("");
     setModalError("");
     setIsModalOpen(true);
   };
@@ -168,6 +181,9 @@ export default function AdminCompaniesPage() {
     setThemeColor(comp.themeColor || "emerald");
     setBanner(comp.banner || comp.bannerUrl || "");
     setLogo(comp.logo || comp.logoUrl || "");
+    setCertificateSignatoryName(comp.certificateSignatoryName || "");
+    setCertificateSignatoryTitle(comp.certificateSignatoryTitle || "");
+    setCertificateSignatureUrl(comp.certificateSignatureUrl || "");
     setModalError("");
     setIsModalOpen(true);
   };
@@ -216,6 +232,70 @@ export default function AdminCompaniesPage() {
     reader.readAsDataURL(file);
   };
 
+  // อัปโหลดรูปลายเซ็นผู้รับรองเริ่มต้นของบริษัท
+  const handleSignatureFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!/\.(png|jpg|jpeg|webp)$/i.test(file.name)) {
+      setModalError("รองรับเฉพาะไฟล์รูปภาพ .png, .jpg, .jpeg และ .webp เท่านั้น");
+      e.target.value = "";
+      return;
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      setModalError("ขนาดไฟล์รูปลายเซ็นต้องไม่เกิน 2MB");
+      e.target.value = "";
+      return;
+    }
+
+    setUploadingSignature(true);
+    setModalError("");
+    try {
+      const formData = new FormData();
+      formData.append("signature", file);
+      if (certificateSignatureUrl) {
+        formData.append("previousUrl", certificateSignatureUrl);
+      }
+      const res = await fetch("/api/uploads/signature", {
+        method: "POST",
+        credentials: "same-origin",
+        body: formData,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok || !data.url) {
+        throw new Error(data.error || "อัปโหลดรูปลายเซ็นไม่สำเร็จ");
+      }
+      setCertificateSignatureUrl(String(data.url));
+    } catch (err) {
+      setModalError(
+        err instanceof Error ? err.message : "อัปโหลดรูปลายเซ็นไม่สำเร็จ",
+      );
+    } finally {
+      setUploadingSignature(false);
+      e.target.value = "";
+    }
+  };
+
+  const handleRemoveCompanySignature = async () => {
+    if (!certificateSignatureUrl || deletingSignature) return;
+    setDeletingSignature(true);
+    try {
+      if (certificateSignatureUrl.startsWith("/api/signatures/")) {
+        await fetch("/api/uploads/signature", {
+          method: "DELETE",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url: certificateSignatureUrl }),
+        }).catch(() => {});
+      }
+      setCertificateSignatureUrl("");
+      if (signatureFileInputRef.current) {
+        signatureFileInputRef.current.value = "";
+      }
+    } finally {
+      setDeletingSignature(false);
+    }
+  };
+
   // บันทึกการสร้างหรือแก้ไขบริษัท
   const handleSaveCompany = async (e: FormEvent) => {
     e.preventDefault();
@@ -233,6 +313,9 @@ export default function AdminCompaniesPage() {
         themeColor,
         banner,
         logo,
+        certificateSignatoryName: certificateSignatoryName.trim(),
+        certificateSignatoryTitle: certificateSignatoryTitle.trim(),
+        certificateSignatureUrl: certificateSignatureUrl.trim(),
       };
 
       const res = await fetch(url, {
@@ -257,20 +340,60 @@ export default function AdminCompaniesPage() {
     }
   };
 
-  // ลบบริษัท
+  // ลบบริษัทแบบ Cascade Delete (ลบข้อมูลที่ผูกกับบริษัทและไฟล์บนเซิร์ฟเวอร์)
   const handleDeleteCompany = async () => {
     if (!deleteTarget) return;
     setDeleting(true);
 
     try {
-      const res = await fetch(`/api/companies?id=${encodeURIComponent(deleteTarget.id)}`, {
-        method: "DELETE",
-      });
+      const res = await fetch(
+        `/api/admin/companies/${encodeURIComponent(deleteTarget.id)}`,
+        {
+          method: "DELETE",
+          credentials: "same-origin",
+        },
+      );
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "ลบบริษัทไม่สำเร็จ");
 
+      // หากบริษัทที่ลบตรงกับบริษัทที่ค้างอยู่ใน LocalStorage ให้ล้างออกทันที
+      try {
+        const storedActive = (
+          window.localStorage.getItem("aag_active_company") || ""
+        )
+          .trim()
+          .toUpperCase();
+        if (storedActive === deleteTarget.id.trim().toUpperCase()) {
+          window.localStorage.removeItem("aag_active_company");
+        }
+      } catch {}
+
+      const summary = data.summary as
+        | {
+            deletedCoursesCount?: number;
+            updatedUsersCount?: number;
+            deletedFilesCount?: number;
+          }
+        | undefined;
+      const details: string[] = [];
+      if (summary?.deletedCoursesCount) {
+        details.push(`ลบคอร์ส ${summary.deletedCoursesCount} รายการ`);
+      }
+      if (summary?.deletedFilesCount) {
+        details.push(`ลบไฟล์สื่อ ${summary.deletedFilesCount} ไฟล์`);
+      }
+      if (summary?.updatedUsersCount) {
+        details.push(`อัปเดตผู้ใช้ ${summary.updatedUsersCount} บัญชี`);
+      }
+
       setDeleteTarget(null);
-      setStatusMsg({ type: "success", text: `ลบบริษัท "${deleteTarget.name}" สำเร็จ` });
+      setStatusMsg({
+        type: "success",
+        text:
+          details.length > 0
+            ? `ลบบริษัท "${deleteTarget.name}" สำเร็จ (${details.join(" · ")})`
+            : `ลบบริษัท "${deleteTarget.name}" สำเร็จ`,
+      });
       loadData();
     } catch (err: unknown) {
       setStatusMsg({
@@ -809,6 +932,117 @@ export default function AdminCompaniesPage() {
                       {themeColor === color.id && <span className="text-white text-xs font-bold">✓</span>}
                     </button>
                   ))}
+                </div>
+              </div>
+
+              {/* ตั้งค่าผู้รับรองใบประกาศนียบัตรเริ่มต้นของบริษัท */}
+              <div className="p-3.5 rounded-2xl bg-slate-50/80 border border-slate-200/80 space-y-3">
+                <div className="flex items-center gap-2">
+                  <PenTool size={14} className="text-emerald-700 shrink-0" />
+                  <div>
+                    <span className="block text-xs font-bold text-slate-800">
+                      ผู้รับรองใบประกาศนียบัตรเริ่มต้นของบริษัท (ไม่บังคับ)
+                    </span>
+                    <span className="block text-[11px] text-slate-500">
+                      ระบบจะเติมค่านี้ให้อัตโนมัติเมื่อสร้างหลักสูตรใหม่ของบริษัทนี้ (สามารถปรับแก้รายคอร์สได้)
+                    </span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      ชื่อผู้รับรอง
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={150}
+                      value={certificateSignatoryName}
+                      onChange={(e) => setCertificateSignatoryName(e.target.value)}
+                      placeholder="เช่น นายสมชาย ใจดี"
+                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      ตำแหน่งผู้รับรอง
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={150}
+                      value={certificateSignatoryTitle}
+                      onChange={(e) => setCertificateSignatoryTitle(e.target.value)}
+                      placeholder="เช่น ผู้อำนวยการฝ่ายทรัพยากรบุคคล"
+                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block text-[11px] font-semibold text-slate-700">
+                    รูปลายเซ็นผู้รับรอง
+                  </label>
+                  <input
+                    ref={signatureFileInputRef}
+                    type="file"
+                    accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"
+                    className="hidden"
+                    onChange={handleSignatureFileChange}
+                  />
+                  <div className="flex flex-wrap items-center gap-3 p-2.5 rounded-xl bg-white border border-dashed border-slate-300">
+                    <div className="h-14 w-36 rounded-lg bg-[#FDFBF7] border border-slate-200/80 flex items-center justify-center p-1.5 shrink-0">
+                      {certificateSignatureUrl ? (
+                        <img
+                          src={certificateSignatureUrl}
+                          alt="ตัวอย่างรูปลายเซ็น"
+                          className="max-h-12 w-auto object-contain"
+                        />
+                      ) : (
+                        <span className="text-[10px] text-slate-400">
+                          ไม่มีรูปลายเซ็น
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex-1 min-w-[160px] space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={uploadingSignature || deletingSignature}
+                          onClick={() => signatureFileInputRef.current?.click()}
+                          className="px-2.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        >
+                          {uploadingSignature ? (
+                            <Loader2 size={12} className="animate-spin" />
+                          ) : (
+                            <Upload size={12} />
+                          )}
+                          <span>
+                            {certificateSignatureUrl
+                              ? "เปลี่ยนรูปลายเซ็น"
+                              : "อัปโหลดรูปลายเซ็น"}
+                          </span>
+                        </button>
+                        {certificateSignatureUrl && (
+                          <button
+                            type="button"
+                            disabled={uploadingSignature || deletingSignature}
+                            onClick={() => void handleRemoveCompanySignature()}
+                            className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-rose-50 text-rose-600 border border-rose-200 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                          >
+                            {deletingSignature ? (
+                              <Loader2 size={12} className="animate-spin" />
+                            ) : (
+                              <Trash2 size={12} />
+                            )}
+                            <span>ลบรูปลายเซ็น</span>
+                          </button>
+                        )}
+                      </div>
+                      <p className="m-0 text-[10px] text-slate-400">
+                        แนะนำไฟล์ PNG พื้นหลังโปร่งใส ขนาดไม่เกิน 2MB
+                      </p>
+                    </div>
+                  </div>
                 </div>
               </div>
 

@@ -13,8 +13,9 @@ import {
   ShieldAlert,
   Image as ImageIcon,
   Upload,
+  LogOut,
 } from "lucide-react";
-import { isAdminRole } from "../../../lib/types.ts";
+import { isAdminRole, getUserPrimaryCompany } from "../../../lib/types.ts";
 
 export interface CompanyOption {
   id: string;
@@ -74,26 +75,27 @@ const PRESET_LOGOS = [
   { label: "Asia Biomass (ABM) Logo", url: "/images/logos/abm-logo.png" },
 ];
 
-function getBannerGradient(theme?: string) {
+function getLogoFallbackBg(theme?: string) {
   switch (theme) {
     case "amber":
-      return "bg-gradient-to-br from-amber-600 via-amber-700 to-slate-900";
+      return "bg-amber-50 text-amber-800 border-amber-200/80";
     case "teal":
-      return "bg-gradient-to-br from-teal-600 via-teal-800 to-slate-900";
+      return "bg-teal-50 text-teal-800 border-teal-200/80";
     case "blue":
-      return "bg-gradient-to-br from-sky-600 via-blue-800 to-slate-900";
+      return "bg-sky-50 text-sky-800 border-sky-200/80";
     case "purple":
-      return "bg-gradient-to-br from-purple-600 via-purple-800 to-slate-900";
+      return "bg-purple-50 text-purple-800 border-purple-200/80";
     case "emerald":
     default:
-      return "bg-gradient-to-br from-emerald-700 via-emerald-900 to-slate-900";
+      return "bg-emerald-50 text-emerald-800 border-emerald-200/80";
   }
 }
 
 export default function SelectCompanyPage() {
   const [companies, setCompanies] = useState<CompanyOption[]>(DEFAULT_COMPANIES);
-  const [selected, setSelected] = useState<string>("AGE");
+  const [selected, setSelected] = useState<string>("");
   const [busy, setBusy] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
   const [error, setError] = useState("");
   const [isAdmin, setIsAdmin] = useState(false);
 
@@ -159,7 +161,7 @@ export default function SelectCompanyPage() {
   // โหลดรายการบริษัทและตรวจสิทธิ์ผู้ใช้
   useEffect(() => {
     // 1. ดึงบริษัทจาก API
-    fetch("/api/companies")
+    fetch("/api/companies", { cache: "no-store" })
       .then((res) => res.json())
       .then((data) => {
         if (data.ok && Array.isArray(data.companies) && data.companies.length > 0) {
@@ -168,19 +170,32 @@ export default function SelectCompanyPage() {
       })
       .catch(() => {});
 
-    // 2. ตรวจสอบสิทธิ์ผู้ดูแลระบบ
-    fetch("/api/auth/session")
+    // 2. ตรวจสอบสิทธิ์ผู้ดูแลระบบ และดึงบริษัทเดิมของบัญชี (ถ้ามี)
+    fetch("/api/auth/session", { credentials: "same-origin", cache: "no-store" })
       .then((res) => res.json())
       .then((data) => {
-        if (data.user && isAdminRole(data.user.role)) {
-          setIsAdmin(true);
+        if (data.user) {
+          if (isAdminRole(data.user.role)) {
+            setIsAdmin(true);
+          }
+          const currentCompany = getUserPrimaryCompany(data.user);
+          if (currentCompany) {
+            setSelected((prev) => prev || currentCompany);
+          }
         }
       })
       .catch(() => {});
   }, []);
 
+  const selectedCompany =
+    companies.find(
+      (c) => c.id.toUpperCase() === selected.trim().toUpperCase(),
+    ) ?? null;
+
   // ยืนยันการเลือกบริษัท
   async function handleConfirm() {
+    if (!selectedCompany || busy || loggingOut) return;
+    const companyId = selectedCompany.id;
     setBusy(true);
     setError("");
 
@@ -192,21 +207,62 @@ export default function SelectCompanyPage() {
           "Content-Type": "application/json",
           "bypass-tunnel-reminder": "true",
         },
-        body: JSON.stringify({ company: selected }),
+        body: JSON.stringify({ company: companyId }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "เกิดข้อผิดพลาดในการบันทึกข้อมูล");
 
-      // บันทึกสำเร็จ จำค่าใน LocalStorage และพากลับเข้าหน้าแรกทันที
+      // บันทึกสำเร็จ อัปเดต Token / Company ใน LocalStorage แล้วแทนที่ History เข้าหน้าหลักทันที
       if (typeof window !== "undefined") {
         try {
-          localStorage.setItem("aag_active_company", selected);
+          localStorage.setItem("aag_active_company", companyId);
+          if (typeof data.token === "string" && data.token) {
+            localStorage.setItem("aag_auth_token", data.token);
+          }
+          const rawStoredUser = localStorage.getItem("aag_auth_user");
+          if (rawStoredUser) {
+            const parsed = JSON.parse(rawStoredUser);
+            if (parsed && typeof parsed === "object") {
+              localStorage.setItem(
+                "aag_auth_user",
+                JSON.stringify({
+                  ...parsed,
+                  company: companyId,
+                  companyId,
+                  allowedCompanies: [companyId],
+                }),
+              );
+            }
+          }
         } catch {}
       }
-      window.location.href = "/";
+      window.location.replace("/");
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : String(err));
       setBusy(false);
+    }
+  }
+
+  // ออกจากระบบเพื่อสลับบัญชี
+  async function handleLogout() {
+    if (loggingOut) return;
+    setLoggingOut(true);
+    setError("");
+    try {
+      await fetch("/api/auth/logout", {
+        method: "POST",
+        credentials: "same-origin",
+      });
+    } catch {
+      // ignore network error and clear local state anyway
+    }
+    if (typeof window !== "undefined") {
+      try {
+        localStorage.removeItem("aag_auth_token");
+        localStorage.removeItem("aag_auth_user");
+        localStorage.removeItem("aag_active_company");
+      } catch {}
+      window.location.replace("/");
     }
   }
 
@@ -258,26 +314,29 @@ export default function SelectCompanyPage() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4 sm:p-6">
-      <div className="max-w-4xl w-full bg-white border border-slate-200/90 rounded-3xl p-6 sm:p-10 shadow-sm relative">
-        {/* ส่วนหัวหน้า Onboarding */}
-        <div className="flex flex-col sm:flex-row items-center justify-between gap-4 mb-8 text-center sm:text-left border-b border-slate-100 pb-6">
-          <div>
-            <div className="flex items-center justify-center sm:justify-start gap-2 mb-2">
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-50 text-emerald-800 text-xs font-bold rounded-full">
-                <Building2 size={13} /> ONBOARDING & COMPANY SETUP
+    <div className="min-h-screen bg-gradient-to-br from-slate-50 via-emerald-50/40 to-slate-100 flex items-center justify-center p-4 sm:p-6">
+      <div className="max-w-xl w-full rounded-2xl bg-white shadow-xl shadow-slate-200/70 border border-slate-100 overflow-hidden relative">
+        {/* แถบสีตกแต่งด้านบนสุด */}
+        <div className="h-1 w-full bg-gradient-to-r from-emerald-600 via-teal-500 to-emerald-600" />
+
+        {/* ส่วนหัวแบบกระชับ */}
+        <div className="px-5 sm:px-6 pt-5 pb-4 border-b border-slate-100 flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2 mb-2">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200/80 text-[10px] font-bold tracking-wider uppercase rounded-full">
+                <Building2 size={12} /> ONBOARDING & COMPANY SETUP
               </span>
               {isAdmin && (
-                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-purple-50 text-purple-700 text-[11px] font-semibold rounded-full border border-purple-200">
-                  Admin Mode
+                <span className="inline-flex items-center px-2 py-0.5 bg-purple-50 text-purple-700 text-[10px] font-semibold rounded-full ring-1 ring-purple-200/80">
+                  Admin
                 </span>
               )}
             </div>
-            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
+            <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight leading-snug">
               เลือกบริษัทประจำสังกัดของคุณ
             </h1>
-            <p className="text-slate-500 text-xs sm:text-sm mt-1">
-              เพื่อให้ระบบจัดเตรียมหลักสูตรและเนื้อหาการเรียนรู้ให้ตรงกับสายงานของคุณมากที่สุด
+            <p className="text-slate-500 text-xs sm:text-[13px] mt-1">
+              เพื่อให้ระบบจัดเตรียมหลักสูตรและเนื้อหาการเรียนรู้ให้ตรงกับสายงานของคุณ
             </p>
           </div>
 
@@ -286,124 +345,156 @@ export default function SelectCompanyPage() {
             <button
               type="button"
               onClick={() => setIsModalOpen(true)}
-              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-emerald-800 hover:bg-emerald-900 text-white text-xs sm:text-sm font-bold rounded-xl shadow-md transition-all active:scale-[0.98] cursor-pointer shrink-0"
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-emerald-800 hover:bg-emerald-900 text-white text-xs font-semibold rounded-xl shadow-xs transition-all active:scale-[0.98] cursor-pointer shrink-0"
             >
-              <Plus size={16} />
-              <span>สร้างบริษัทเพิ่ม</span>
+              <Plus size={14} />
+              <span>เพิ่มบริษัท</span>
             </button>
           )}
         </div>
 
-        {error && (
-          <div className="mb-6 p-4 text-sm text-red-700 bg-red-50 border border-red-200 rounded-2xl flex items-center gap-2">
-            <ShieldAlert size={18} className="shrink-0" />
-            <span>{error}</span>
-          </div>
-        )}
+        {/* รายการบริษัทแบบแถวเดี่ยวกระชับ (Compact Vertical List) */}
+        <div className="px-5 sm:px-6 py-4">
+          {error && (
+            <div className="mb-3.5 p-3 text-xs sm:text-sm text-red-700 bg-red-50 border border-red-200 rounded-xl flex items-center gap-2">
+              <ShieldAlert size={16} className="shrink-0" />
+              <span>{error}</span>
+            </div>
+          )}
 
-        {/* ตารางแสดงการ์ดบริษัททั้งหมด */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 mb-8">
-          {companies.map((comp) => {
-            const isChosen = selected === comp.id;
-            return (
-              <div
-                key={comp.id}
-                onClick={() => setSelected(comp.id)}
-                className={`relative cursor-pointer rounded-2xl border-2 transition-all duration-200 overflow-hidden flex flex-col justify-between ${
-                  isChosen
-                    ? (comp.borderActive || "border-emerald-600 ring-2 ring-emerald-600/30") +
-                      " " +
-                      (comp.bgActive || "bg-emerald-50/40") +
-                      " shadow-md scale-[1.01]"
-                    : "border-slate-200 bg-white hover:border-slate-300 hover:shadow-xs"
-                }`}
-              >
-                {/* กรอบรูปภาพตัวแทนบริษัท (Banner) */}
-                <div className="relative w-full h-32 bg-slate-900 overflow-hidden border-b border-slate-100">
-                  {comp.banner ? (
-                    comp.banner.startsWith("data:") ? (
-                      <img
-                        src={comp.banner}
-                        alt={comp.name}
-                        className="w-full h-full object-cover transition-transform duration-500 hover:scale-105"
-                      />
-                    ) : (
-                      <Image
-                        src={comp.banner}
-                        alt={comp.name}
-                        fill
-                        sizes="(max-width: 640px) 100vw, 33vw"
-                        className="object-cover transition-transform duration-500 hover:scale-105"
-                      />
-                    )
-                  ) : (
-                    <div className={`w-full h-full ${getBannerGradient(comp.themeColor)} flex items-center justify-center relative overflow-hidden`}>
-                      <Building2 size={40} className="text-white/20" />
-                    </div>
-                  )}
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/20 to-transparent" />
-                  <span className="absolute bottom-2 left-3 text-white text-xs font-bold drop-shadow">
-                    {comp.badge || comp.id}
-                  </span>
-                </div>
-
-                <div className="p-4 flex-1 flex flex-col justify-between">
-                  <div>
-                    {/* กรอบโลโก้บริษัท */}
-                    <div className="w-12 h-12 -mt-9 relative z-10 bg-white rounded-xl p-1.5 shadow-md border border-slate-200/90 flex items-center justify-center mb-3">
-                      {comp.logo ? (
-                        comp.logo.startsWith("data:") ? (
-                          <img
-                            src={comp.logo}
-                            alt={comp.badge || comp.id}
-                            className="object-contain w-full h-full"
-                          />
-                        ) : (
-                          <Image
-                            src={comp.logo}
-                            alt={comp.badge || comp.id}
-                            width={36}
-                            height={36}
-                            className="object-contain w-full h-full"
-                          />
-                        )
+          <div
+            role="radiogroup"
+            aria-label="เลือกบริษัทประจำสังกัด"
+            className="flex flex-col gap-3"
+          >
+            {companies.map((comp) => {
+              const isChosen =
+                selectedCompany !== null && selectedCompany.id === comp.id;
+              return (
+                <button
+                  key={comp.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={isChosen}
+                  onClick={() => setSelected(comp.id)}
+                  className={`group w-full text-left cursor-pointer rounded-xl border-2 px-3.5 py-3 flex items-center gap-3.5 transition-all duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-2 ${
+                    isChosen
+                      ? "border-emerald-600 ring-2 ring-emerald-500/20 bg-emerald-50/40 shadow-xs"
+                      : "border-slate-200/80 bg-white hover:border-emerald-300 hover:bg-slate-50/60 hover:shadow-xs"
+                  }`}
+                >
+                  {/* ฝั่งซ้าย: โลโก้บริษัทในกรอบสี่เหลี่ยมมนขนาดพอดี */}
+                  <div
+                    className={`w-12 h-12 rounded-xl border p-1.5 shrink-0 flex items-center justify-center overflow-hidden shadow-2xs ${
+                      comp.logo
+                        ? "bg-white border-slate-200/90"
+                        : getLogoFallbackBg(comp.themeColor)
+                    }`}
+                  >
+                    {comp.logo ? (
+                      comp.logo.startsWith("data:") ? (
+                        <img
+                          src={comp.logo}
+                          alt={comp.badge || comp.id}
+                          className="object-contain w-full h-full"
+                        />
                       ) : (
-                        <span className="text-emerald-800 font-extrabold text-xs tracking-tight text-center">
-                          {(comp.badge || comp.id).slice(0, 4)}
-                        </span>
-                      )}
+                        <Image
+                          src={comp.logo}
+                          alt={comp.badge || comp.id}
+                          width={36}
+                          height={36}
+                          className="object-contain w-full h-full"
+                        />
+                      )
+                    ) : (
+                      <span className="font-extrabold text-xs tracking-tight text-center leading-none">
+                        {(comp.badge || comp.id).slice(0, 4)}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* ตรงกลาง: รหัสบริษัท + ชื่อบริษัทตัวหนา + คำอธิบาย 1 บรรทัด */}
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold tracking-wider uppercase shrink-0 transition-colors ${
+                          isChosen
+                            ? "bg-emerald-100 text-emerald-800"
+                            : "bg-slate-100 text-slate-600 group-hover:bg-emerald-50 group-hover:text-emerald-700"
+                        }`}
+                      >
+                        {comp.badge || comp.id}
+                      </span>
+                      <h3
+                        className="font-bold text-slate-900 text-sm sm:text-[15px] leading-snug truncate"
+                        title={comp.name}
+                      >
+                        {comp.name}
+                      </h3>
                     </div>
-                    <h3 className="font-bold text-slate-900 text-base leading-tight">{comp.name}</h3>
-                    <p className="text-slate-500 text-xs mt-1.5 leading-relaxed line-clamp-3">
-                      {comp.desc}
+                    <p className="line-clamp-1 text-xs text-slate-500 mt-0.5">
+                      {comp.desc ||
+                        "หลักสูตรและการพัฒนาบุคลากรสำหรับพนักงานในสังกัด"}
                     </p>
                   </div>
 
-                  <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between">
-                    <span className="text-[11px] font-semibold text-slate-400">
-                      {isChosen ? "สังกัดที่เลือก" : "คลิกเพื่อเลือก"}
-                    </span>
+                  {/* ฝั่งขวา: วงกลม Radio / ไอคอนติ๊กถูกสีเขียว */}
+                  <div className="shrink-0 pl-1">
                     {isChosen ? (
-                      <CheckCircle2 className="text-emerald-700" size={20} />
+                      <CheckCircle2
+                        className="text-emerald-600 transition-transform duration-150 scale-105"
+                        size={22}
+                      />
                     ) : (
-                      <div className="w-5 h-5 rounded-full border border-slate-300" />
+                      <span className="block w-5 h-5 rounded-full border-2 border-slate-300 group-hover:border-emerald-400 transition-colors" />
                     )}
                   </div>
-                </div>
-              </div>
-            );
-          })}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
-        {/* ปุ่มยืนยันและเริ่มใช้งาน */}
-        <button
-          onClick={handleConfirm}
-          disabled={busy}
-          className="w-full py-3.5 sm:py-4 bg-emerald-800 hover:bg-emerald-900 text-white font-bold rounded-xl transition shadow-lg inline-flex items-center justify-center gap-2 text-base cursor-pointer disabled:opacity-50"
-        >
-          {busy ? <Loader2 className="animate-spin" size={18} /> : "ยืนยันและเริ่มใช้งานระบบ"}
-          {!busy && <ArrowRight size={18} />}
-        </button>
+        {/* ส่วนท้าย: ลิงก์ออกจากระบบ + ปุ่มยืนยัน */}
+        <div className="bg-slate-50/80 border-t border-slate-100 px-5 sm:px-6 py-4 flex flex-col-reverse sm:flex-row items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={handleLogout}
+            disabled={loggingOut || busy}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-red-600 transition-colors cursor-pointer disabled:opacity-50 py-1"
+          >
+            {loggingOut ? (
+              <Loader2 className="animate-spin" size={14} />
+            ) : (
+              <LogOut size={14} />
+            )}
+            <span>ออกจากระบบ</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleConfirm}
+            disabled={!selectedCompany || busy || loggingOut}
+            className={`w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-xl font-semibold text-sm transition-all ${
+              !selectedCompany
+                ? "bg-slate-200 text-slate-400 cursor-not-allowed shadow-none"
+                : "bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white shadow-md shadow-emerald-600/20 hover:shadow-emerald-600/30 active:scale-[0.99] cursor-pointer disabled:opacity-75 disabled:cursor-wait"
+            }`}
+          >
+            {busy ? (
+              <>
+                <Loader2 className="animate-spin" size={16} />
+                <span>กำลังบันทึก...</span>
+              </>
+            ) : (
+              <>
+                <span>ยืนยันและเข้าสู่ระบบ</span>
+                <ArrowRight size={16} />
+              </>
+            )}
+          </button>
+        </div>
       </div>
 
       {/* ========================================================

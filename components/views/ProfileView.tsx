@@ -18,6 +18,7 @@ import {
   ChevronRight,
 } from "lucide-react";
 import { PublicUser, COMPANIES_INFO, getRoleLabel } from "../../lib/types";
+import AvatarManager from "../profile/AvatarManager";
 
 export interface ProfileViewProps {
   user: PublicUser;
@@ -135,12 +136,14 @@ export default function ProfileView({
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Card: ข้อมูลส่วนตัว (Profile Overview) */}
         <div className="lg:col-span-1 bg-white border border-slate-200/90 rounded-3xl p-6 shadow-xs flex flex-col items-center text-center">
-          {/* Avatar Circle */}
-          <div className="relative w-24 h-24 rounded-full bg-gradient-to-br from-emerald-600 to-teal-800 text-white flex items-center justify-center text-3xl font-bold shadow-md mb-4 border-4 border-white">
-            {user.name ? user.name.slice(0, 2).toUpperCase() : "AG"}
-            <div className="absolute bottom-0 right-0 w-6 h-6 bg-emerald-500 border-2 border-white rounded-full flex items-center justify-center">
-              <CheckCircle2 size={14} className="text-white" />
-            </div>
+          {/* Avatar & Photo Manager */}
+          <div className="w-full mb-3">
+            <AvatarManager
+              user={user}
+              onAvatarUpdated={(avatarUrl, avatarSource) =>
+                setUser({ ...user, avatarUrl, avatarSource })
+              }
+            />
           </div>
 
           <h2 className="text-xl font-bold text-slate-900">{user.name}</h2>

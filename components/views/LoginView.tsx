@@ -8,6 +8,7 @@ import {
   Sparkles,
   CheckCircle2,
   Mail,
+  User as UserIcon,
   KeyRound,
   X,
   Loader2,
@@ -65,7 +66,8 @@ export default function LoginView({
   }, [setupModalOpen]);
 
   function openFirstTimeSetupModal() {
-    setSetupEmail(loginEmail.trim());
+    const trimmed = loginEmail.trim();
+    setSetupEmail(trimmed.includes("@") ? trimmed : "");
     setSetupError("");
     setSetupErrorCode(null);
     setSetupSuccess("");
@@ -358,7 +360,7 @@ export default function LoginView({
                 E learning AGE Group
               </h2>
               <p className="mt-0 mb-6 text-xs sm:text-sm text-white/85 leading-relaxed">
-                กรอกอีเมลและรหัสผ่านของคุณเพื่อเข้าสู่ระบบการเรียนรู้
+                กรอก User ID หรืออีเมล และรหัสผ่านของคุณเพื่อเข้าสู่ระบบการเรียนรู้
               </p>
 
               {error && (
@@ -375,28 +377,28 @@ export default function LoginView({
                 key="main-password-login-form"
                 onSubmit={handleAdminPasswordLogin}
               >
-                {/* ช่องอีเมล */}
+                {/* ช่อง User ID หรือ อีเมล */}
                 <div>
                   <label
                     htmlFor="login-email-input"
                     className="block text-sm font-semibold text-white mb-2"
                   >
-                    อีเมล
+                    User ID หรือ อีเมล
                   </label>
                   <div className="relative">
-                    <Mail
+                    <UserIcon
                       size={18}
                       className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-500 pointer-events-none"
                     />
                     <input
                       id="login-email-input"
-                      name="email"
-                      type="email"
+                      name="identifier"
+                      type="text"
                       value={loginEmail}
                       onChange={(e) => setLoginEmail(e.target.value)}
-                      placeholder="name@aag.ac.th หรือ user@age.co.th"
+                      placeholder="เช่น emp001, somchai.j หรือ name@age.co.th"
                       required
-                      autoComplete="email"
+                      autoComplete="username"
                       disabled={busy}
                       className="w-full pl-11 pr-4 py-3.5 rounded-xl bg-white/90 hover:bg-white/95 focus:bg-white border border-white/60 text-sm sm:text-base text-gray-900 placeholder:text-gray-500 shadow-xs focus:ring-2 focus:ring-emerald-300 focus:outline-none transition-all disabled:opacity-60"
                     />

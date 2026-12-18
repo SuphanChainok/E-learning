@@ -13,7 +13,12 @@ import {
   GraduationCap,
   HelpCircle,
 } from "lucide-react";
-import type { Quiz, QuizSubmitResult } from "../../lib/types";
+import {
+  DEFAULT_PASSING_SCORE,
+  resolveCoursePassingScore,
+  type Quiz,
+  type QuizSubmitResult,
+} from "../../lib/types";
 
 export type PublicQuizQuestion = Omit<Quiz, "answer">;
 
@@ -21,6 +26,7 @@ export interface AutoQuizModalProps {
   isOpen: boolean;
   onClose: () => void;
   courseTitle: string;
+  passingScore?: number;
   questions: PublicQuizQuestion[];
   answers: Record<number, number>;
   onSelectAnswer: (questionIndex: number, optionIndex: number) => void;
@@ -37,6 +43,7 @@ export default function AutoQuizModal({
   isOpen,
   onClose,
   courseTitle,
+  passingScore,
   questions,
   answers,
   onSelectAnswer,
@@ -72,7 +79,11 @@ export default function AutoQuizModal({
   );
   const allAnswered = answeredCount === totalQuestions;
   const answerProgressPct = Math.round((answeredCount / totalQuestions) * 100);
-  const passThreshold = totalQuestions <= 1 ? 100 : 80;
+  const effectivePassingScore = resolveCoursePassingScore({
+    passingScore: passingScore ?? DEFAULT_PASSING_SCORE,
+  });
+  const resultPassingScore =
+    result?.passingScore ?? result?.passThreshold ?? effectivePassingScore;
 
   return createPortal(
     <div
@@ -100,7 +111,7 @@ export default function AutoQuizModal({
                     แบบทดสอบทั้งหมด {totalQuestions} ข้อ
                   </span>
                   <span className="text-[11px] font-medium text-gray-500">
-                    เกณฑ์ผ่าน {passThreshold}%
+                    เกณฑ์ผ่าน {effectivePassingScore}%
                   </span>
                 </div>
                 <h2 className="m-0 mt-1 text-base sm:text-lg font-bold text-gray-900 leading-snug">
@@ -174,14 +185,14 @@ export default function AutoQuizModal({
               >
                 {result.passed
                   ? "ผ่านการประเมินเรียบร้อยแล้ว ✓"
-                  : `ยังไม่ผ่านเกณฑ์ (ต้องการอย่างน้อย ${result.passThreshold}%)`}
+                  : `ยังไม่ผ่านเกณฑ์ (ต้องการอย่างน้อย ${resultPassingScore}%)`}
               </span>
 
               <h3 className="m-0 text-xl sm:text-2xl font-extrabold text-gray-900">
                 {result.score} / {result.total} คะแนน
               </h3>
               <p className="m-0 mt-1 text-sm font-semibold text-emerald-700">
-                คิดเป็น {result.percent}%
+                คิดเป็น {result.percent}% (เกณฑ์ผ่าน {resultPassingScore}%)
               </p>
 
               <p className="m-0 mt-3 text-xs sm:text-sm text-gray-600 max-w-md leading-relaxed">

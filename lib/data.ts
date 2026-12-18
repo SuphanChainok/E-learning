@@ -1,4 +1,9 @@
-import type { Course, PublicCourse } from "./types";
+import {
+  DEFAULT_PASSING_SCORE,
+  resolveCoursePassingScore,
+  type Course,
+  type PublicCourse,
+} from "./types";
 import { demoVideoCourse } from "./demo-video-course.ts";
 import { asVideoCourse } from "./video-curriculum.ts";
 
@@ -538,6 +543,7 @@ export function publicCourse(course: Course): PublicCourse {
   const { quiz, quizzes, ...rest } = course;
   return {
     ...rest,
+    passingScore: resolveCoursePassingScore(course) ?? DEFAULT_PASSING_SCORE,
     quiz: { question: quiz.question, options: quiz.options },
     ...(Array.isArray(quizzes)
       ? {

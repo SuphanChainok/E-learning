@@ -1,5 +1,8 @@
 import type { PdfProgress } from "./types.ts";
 
+/** เวลาขั้นต่ำที่ต้องนับถอยหลังต่อหน้าหลังเลื่อนอ่านสุดหน้า (20 วินาทีต่อหน้า) */
+export const PAGE_REQUIRED_SECONDS = 20;
+
 /**
  * คำนวณเวลาอ่านขั้นต่ำต่อหน้า (วินาที)
  * สูตร: (durationMinutes * 60) / totalPages จำกัดขั้นต่ำ 5 วินาที และสูงสุด 20 วินาทีต่อหน้า (ค่าเริ่มต้น 8 วินาที)
@@ -105,4 +108,84 @@ export function updatePdfProgress(
     updatedAt: new Date().toISOString(),
     revision: (existing?.revision ?? 0) + 1,
   };
+}
+
+/**
+ * ตรวจสอบว่าผู้เรียนเลื่อนกล่องอ่านเอกสาร PDF ลงมาถึงขอบล่างสุดแล้วหรือไม่ (เผื่อระยะ thresholdPx ค่าเริ่มต้น 24px)
+ */
+export function isScrolledToBottom(
+  scrollTop: number,
+  clientHeight: number,
+  scrollHeight: number,
+  thresholdPx = 24,
+): boolean {
+  if (
+    !Number.isFinite(scrollTop) ||
+    !Number.isFinite(clientHeight) ||
+    !Number.isFinite(scrollHeight) ||
+    clientHeight <= 0 ||
+    scrollHeight <= 0
+  ) {
+    return false;
+  }
+  return scrollTop + clientHeight >= scrollHeight - Math.max(0, thresholdPx);
+}
+
+/**
+ * กรณีพิเศษ: เอกสารสั้นมากจนไม่มี Scrollbar แนวตั้ง (scrollHeight <= clientHeight)
+ */
+export function hasNoVerticalOverflow(
+  clientHeight: number,
+  scrollHeight: number,
+  tolerancePx = 2,
+): boolean {
+  if (
+    !Number.isFinite(clientHeight) ||
+    !Number.isFinite(scrollHeight) ||
+    clientHeight <= 0 ||
+    scrollHeight <= 0
+  ) {
+    return false;
+  }
+  return scrollHeight <= clientHeight + Math.max(0, tolerancePx);
+}
+
+/**
+ * คำนวณเวลาอ่านขั้นต่ำต่อหน้า (วินาที) สำหรับโหมดอ่านทีละหน้า (5–10 วินาทีต่อหน้า)
+ * หารเฉลี่ยจากระยะเวลาบทเรียน (durationMinutes * 60 / totalPages) แล้วจำกัดให้อยู่ในช่วง 5–10 วินาที
+ */
+export function calculatePerPageReadSeconds(
+  durationMinutes: number,
+  totalPages: number,
+): number {
+  if (!Number.isFinite(totalPages) || totalPages <= 0) return 6;
+  if (!Number.isFinite(durationMinutes) || durationMinutes <= 0) return 5;
+  const perPage = Math.round((durationMinutes * 60) / totalPages);
+  return Math.max(5, Math.min(10, perPage));
+}
+
+/**
+ * คำนวณเวลาขั้นต่ำ (วินาที) ที่ต้องนับหลังผู้เรียนเลื่อนอ่านเอกสาร PDF จนสุดหน้า
+ * - หากไม่ได้กำหนดระยะเวลาบทเรียน (durationMinutes <= 0) คืนค่า 0 เพื่อปลดล็อกทันทีเมื่อเลื่อนสุดหน้า
+ * - หากมีการกำหนดระยะเวลา ใช้เกณฑ์ 5–20 วินาทีตามสัดส่วนความยาวบทเรียนและจำนวนหน้า
+ */
+export function calculatePdfBottomReadSeconds(
+  durationMinutes: number,
+  totalPages: number,
+): number {
+  if (!Number.isFinite(durationMinutes) || durationMinutes <= 0) {
+    return 0;
+  }
+  return calculateMinDwellSeconds(durationMinutes, totalPages);
+}
+
+/**
+ * แปลงลิงก์ไฟล์ PDF ทั้ง Local/Uploads และ URL ภายนอกให้เรียกผ่าน /api/pdfs/proxy
+ * เพื่อเลี่ยงปัญหา CORS และรองรับไฟล์ที่เพิ่งอัปโหลดในโหมด Next.js Production
+ */
+export function buildPdfProxyFetchUrl(pdfUrl: string): string {
+  const clean = String(pdfUrl || "").trim();
+  if (!clean) return "";
+  if (clean.startsWith("/api/pdfs/proxy?")) return clean;
+  return `/api/pdfs/proxy?url=${encodeURIComponent(clean)}`;
 }

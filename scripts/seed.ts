@@ -16,7 +16,8 @@ const client = new MongoClient(process.env.MONGODB_URI);
 try {
   await client.connect();
   const db = client.db(process.env.MONGODB_DB || "aag_learning");
-  await db.collection("users").createIndex({ email: 1 }, { unique: true });
+  await db.collection("users").createIndex({ email: 1 }, { unique: true, sparse: true });
+  await db.collection("users").createIndex({ username: 1 }, { unique: true, sparse: true });
   await db.collection("courses").createIndex({ id: 1 }, { unique: true });
   await db
     .collection("progress")

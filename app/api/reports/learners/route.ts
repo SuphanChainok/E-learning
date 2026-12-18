@@ -18,6 +18,7 @@ import {
 } from "../../../../lib/types.ts";
 import { hasPermission } from "../../../../lib/permissions.ts";
 import { buildLearnerReports } from "../../../../lib/learner-reports.ts";
+import { triggerBackgroundMicrosoftAvatarSync } from "../../../../lib/microsoft-avatar-sync.ts";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -168,6 +169,8 @@ export async function GET(req: NextRequest) {
         search,
       },
     );
+
+    triggerBackgroundMicrosoftAvatarSync(users);
 
     return NextResponse.json(report, {
       status: 200,

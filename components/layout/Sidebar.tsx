@@ -6,7 +6,6 @@ import { usePathname, useSearchParams } from "next/navigation";
 import type { LucideIcon } from "lucide-react";
 import {
   Sparkles,
-  LogOut,
   ChevronLeft,
   ChevronRight,
   ChevronDown,
@@ -22,9 +21,7 @@ import {
   type PublicUser,
   type CourseDraft,
   type View,
-  getRoleLabel,
   normalizeCompanyCode,
-  normalizeRole,
   resolveCourseCompany,
 } from "../../lib/types";
 import {
@@ -49,7 +46,7 @@ export interface SidebarProps {
   setMobile: (open: boolean) => void;
   navigate: (v: View) => void;
   openCreateCourseModal?: () => void;
-  onLogout: () => void | Promise<void>;
+  onLogout?: () => void | Promise<void>;
   openProfileModal?: () => void;
   isCollapsed?: boolean;
   onToggleCollapse?: () => void;
@@ -77,8 +74,6 @@ export default function Sidebar({
   mobile: isMobileSidebarOpen,
   setMobile: setIsMobileSidebarOpen,
   navigate,
-  onLogout,
-  openProfileModal,
   isCollapsed: propIsCollapsed,
   onToggleCollapse,
 }: SidebarProps) {
@@ -173,7 +168,6 @@ export default function Sidebar({
   // State ควบคุมการกางเมนูย่อยของ "จัดการระบบ" (Submenu/Accordion)
   const [isAdminSubmenuOpen, setIsAdminSubmenuOpen] = useState(isInAdminRoute);
 
-  const roleKey = normalizeRole(user.role);
   const {
     activeCompany,
     companyInfo,
@@ -543,10 +537,10 @@ export default function Sidebar({
           })}
         </nav>
 
-        {/* ส่วนท้าย Sidebar */}
-        <div className="sidebar-bottom mt-auto">
-          {!collapsed && (
-            <div className="growth-note">
+        {/* ส่วนท้าย Sidebar (แสดงการ์ดข้อความกำลังใจเฉพาะตอนกางออก ไม่มีกล่องโปรไฟล์/ปุ่มออกจากระบบ) */}
+        {!collapsed ? (
+          <div className="sidebar-bottom mt-auto pb-4">
+            <div className="growth-note !mb-0">
               <Sparkles size={22} />
               <b>เก่งขึ้นอีกนิด ในทุกวัน</b>
               <p>
@@ -556,67 +550,10 @@ export default function Sidebar({
               </p>
               <span>AGE GROUP ACADEMY ↗</span>
             </div>
-          )}
-
-          {/* แถบโปรไฟล์ผู้ใช้งาน และ ปุ่ม Logout */}
-          <div
-            className={`flex items-center ${collapsed
-              ? "flex-col gap-2 py-3 border-t border-slate-100"
-              : "gap-1 w-full"
-              }`}
-          >
-            <button
-              type="button"
-              className={`group relative profile text-left flex items-center ${collapsed ? "justify-center p-1 w-full" : "flex-1 min-w-0"
-                }`}
-              onClick={() => {
-                closeMobileDrawer();
-                if (openProfileModal) {
-                  openProfileModal();
-                } else {
-                  navigate("profile");
-                }
-              }}
-              title="ดูโปรไฟล์และตั้งค่าบัญชี"
-            >
-              <span className={"avatar role-" + roleKey + " flex-shrink-0"}>
-                {user.name.charAt(0).toUpperCase()}
-              </span>
-              {!collapsed && (
-                <span className="profile-info min-w-0 ml-2 truncate">
-                  <b className="truncate block">{user.name}</b>
-                  <small className={"role-pill " + roleKey}>
-                    {getRoleLabel(user.role)}
-                  </small>
-                </span>
-              )}
-
-              {!isMobileDrawer && collapsed && (
-                <div className="absolute left-full ml-3 px-3 py-1.5 bg-slate-900 text-white text-xs font-semibold rounded-lg shadow-xl whitespace-nowrap opacity-0 group-hover:opacity-100 pointer-events-none transition-all duration-200 z-[70] translate-x-1 group-hover:translate-x-0">
-                  {user.name} ({getRoleLabel(user.role)})
-                </div>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                closeMobileDrawer();
-                void onLogout();
-              }}
-              title="ออกจากระบบ"
-              className={`group relative p-2 text-slate-400 hover:text-red-600 transition cursor-pointer rounded-xl hover:bg-slate-100 flex-shrink-0 ${collapsed ? "w-9 h-9 flex items-center justify-center" : ""
-                }`}
-            >
-              <LogOut size={17} />
-              {!isMobileDrawer && collapsed && (
-                <div className="absolute left-full ml-3 px-3 py-1.5 bg-slate-900 text-white text-xs font-semibold rounded-lg shadow-xl whitespace-nowrap opacity-0 group-hover:opacity-100 pointer-events-none transition-all duration-200 z-[70] translate-x-1 group-hover:translate-x-0">
-                  ออกจากระบบ
-                </div>
-              )}
-            </button>
           </div>
-        </div>
+        ) : (
+          <div className="pb-4" />
+        )}
       </>
     );
   };

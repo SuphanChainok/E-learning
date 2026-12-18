@@ -4,6 +4,7 @@ import { useState, useRef, useEffect } from "react";
 import Link from "next/link";
 import { useSession, signOut } from "next-auth/react";
 import { User, Building2, LogOut, ChevronDown } from "lucide-react";
+import UserAvatar from "../common/UserAvatar";
 
 export default function ProfileDropdown() {
   const { data: session, status } = useSession();
@@ -57,7 +58,6 @@ export default function ProfileDropdown() {
   }
 
   const { name, email, image } = session.user;
-  const initial = name ? name.trim().charAt(0).toUpperCase() : "U";
 
   return (
     <div className="relative inline-block text-left" ref={dropdownRef}>
@@ -70,17 +70,13 @@ export default function ProfileDropdown() {
         title="เมนูผู้ใช้งาน"
         className="flex items-center gap-2 p-1 rounded-full hover:ring-2 hover:ring-emerald-500/30 transition focus:outline-none focus:ring-2 focus:ring-emerald-600 cursor-pointer"
       >
-        {image ? (
-          <img
-            src={image}
-            alt={name || "Avatar"}
-            className="w-10 h-10 rounded-full object-cover border border-slate-200 shadow-xs"
-          />
-        ) : (
-          <div className="w-10 h-10 rounded-full bg-gradient-to-br from-emerald-700 to-teal-900 text-white font-bold text-base flex items-center justify-center shadow-xs border border-emerald-600/50">
-            {initial}
-          </div>
-        )}
+        <UserAvatar
+          src={image}
+          name={name}
+          initialsLength={1}
+          alt={name || "Avatar"}
+          className="w-10 h-10 bg-gradient-to-br from-emerald-700 to-teal-900 text-white font-bold text-base shadow-xs border border-emerald-600/50"
+        />
         <ChevronDown
           size={16}
           className={`text-slate-500 hidden sm:block transition-transform duration-200 ${

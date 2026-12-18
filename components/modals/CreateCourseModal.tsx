@@ -38,6 +38,11 @@ import {
   Clock,
   Layers,
   Sparkles,
+  Award,
+  PenTool,
+  Loader2,
+  ChevronDown,
+  ChevronUp,
 } from "lucide-react";
 import {
   type CourseDraft,
@@ -48,10 +53,15 @@ import {
   COURSE_CATEGORIES,
   COMPANIES_INFO,
   ROLE_LABELS,
+  DEFAULT_PASSING_SCORE,
+  DEFAULT_CERTIFICATE_SIGNATORY_NAME,
+  DEFAULT_CERTIFICATE_SIGNATORY_TITLE,
+  resolveCoursePassingScore,
   formatFileSize,
   normalizeCompanyCode,
 } from "../../lib/types";
 import { useCompany } from "../../lib/company-context";
+import { getGoogleDriveEmbedUrl, isGoogleDriveVideoUrl } from "../../lib/video-url";
 import { getCourseCoverImage, isVideoMedia } from "../CourseCard";
 
 interface CoverPreset {
@@ -271,6 +281,7 @@ export interface CreateCourseModalProps {
   busy: boolean;
   uploadingIndex: number | null;
   uploadStatus: string;
+  uploadProgress?: number | null;
   uploadCoverImage?: (
     file: File,
   ) => Promise<{ ok: boolean; url: string; filename: string }>;
@@ -290,6 +301,7 @@ export default function CreateCourseModal({
   busy,
   uploadingIndex,
   uploadStatus,
+  uploadProgress = null,
   uploadCoverImage,
   saveCourse,
   autoFillCourseTemplate,
@@ -353,6 +365,26 @@ export default function CreateCourseModal({
     type: "success" | "error";
     message: string;
   } | null>(null);
+
+  // State สำหรับอัปโหลด/ลบรูปลายเซ็นผู้รับรองใบประกาศนียบัตร (พับเก็บได้และเลือกเปิด-ปิดแบบไม่บังคับ)
+  const signatureFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [uploadingSignature, setUploadingSignature] = useState(false);
+  const [deletingSignature, setDeletingSignature] = useState(false);
+  const [signatureError, setSignatureError] = useState<string | null>(null);
+  const isSignatoryEnabled =
+    typeof editor.includeCertificateSignatory === "boolean"
+      ? editor.includeCertificateSignatory
+      : Boolean(
+          editor.certificateSignatoryName?.trim() ||
+            editor.certificateSignatoryTitle?.trim() ||
+            editor.certificateSignatureUrl?.trim(),
+        );
+  const [isSignatoryExpanded, setIsSignatoryExpanded] =
+    useState<boolean>(isSignatoryEnabled);
+
+  useEffect(() => {
+    setIsSignatoryExpanded(isSignatoryEnabled);
+  }, [editor.id, isSignatoryEnabled]);
 
   // ป้องกัน index เกินขอบเขตเมื่อมีการลบตอนหรือลบข้อสอบ
   const safeLessonIdx = Math.min(
@@ -851,6 +883,157 @@ export default function CreateCourseModal({
     normalizeCompanyCode(editor.company || editor.companyId || activeCompany) ||
     normalizeCompanyCode(activeCompany);
 
+  const activeCompanyRecord = dynamicCompanies.find(
+    (c) => normalizeCompanyCode(c.id) === effectiveCompany,
+  );
+  const companyHasDefaultSignatory = Boolean(
+    activeCompanyRecord?.certificateSignatoryName?.trim() ||
+      activeCompanyRecord?.certificateSignatoryTitle?.trim() ||
+      activeCompanyRecord?.certificateSignatureUrl?.trim(),
+  );
+
+  const handleToggleSignatory = (nextEnabled: boolean) => {
+    setSignatureError(null);
+    if (nextEnabled) {
+      setIsSignatoryExpanded(true);
+      setEditor((prev) => {
+        if (!prev) return prev;
+        const alreadyFilled = Boolean(
+          prev.certificateSignatoryName?.trim() ||
+            prev.certificateSignatoryTitle?.trim() ||
+            prev.certificateSignatureUrl?.trim(),
+        );
+        if (!alreadyFilled && companyHasDefaultSignatory && activeCompanyRecord) {
+          return {
+            ...prev,
+            includeCertificateSignatory: true,
+            certificateSignatoryName:
+              activeCompanyRecord.certificateSignatoryName?.trim() || "",
+            certificateSignatoryTitle:
+              activeCompanyRecord.certificateSignatoryTitle?.trim() || "",
+            certificateSignatureUrl:
+              activeCompanyRecord.certificateSignatureUrl?.trim() || "",
+          };
+        }
+        return {
+          ...prev,
+          includeCertificateSignatory: true,
+        };
+      });
+    } else {
+      setIsSignatoryExpanded(false);
+      setEditor((prev) =>
+        prev
+          ? {
+              ...prev,
+              includeCertificateSignatory: false,
+            }
+          : prev,
+      );
+    }
+  };
+
+  const handleUploadSignatureFile = async (file: File) => {
+    setSignatureError(null);
+    const validExt = /\.(png|jpg|jpeg|webp)$/i.test(file.name);
+    const validMime =
+      !file.type ||
+      ["image/png", "image/jpeg", "image/jpg", "image/webp"].includes(
+        file.type.toLowerCase(),
+      );
+    if (!validExt || !validMime) {
+      setSignatureError(
+        "รองรับเฉพาะไฟล์รูปภาพ .png, .jpg, .jpeg และ .webp เท่านั้น",
+      );
+      return;
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      setSignatureError("ขนาดไฟล์รูปลายเซ็นต้องไม่เกิน 2MB");
+      return;
+    }
+
+    setUploadingSignature(true);
+    try {
+      const formData = new FormData();
+      formData.append("signature", file);
+      const currentSig = editor.certificateSignatureUrl?.trim() || "";
+      const companyDefaultSig =
+        activeCompanyRecord?.certificateSignatureUrl?.trim() || "";
+      // ลบไฟล์เดิมเฉพาะกรณีไม่ใช่ไฟล์ลายเซ็นเริ่มต้นที่แชร์อยู่ระดับบริษัท
+      if (currentSig && currentSig !== companyDefaultSig) {
+        formData.append("previousUrl", currentSig);
+      }
+
+      const token =
+        typeof window !== "undefined"
+          ? window.localStorage.getItem("aag_auth_token") || ""
+          : "";
+      const res = await fetch("/api/uploads/signature", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        body: formData,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok || !data.url) {
+        throw new Error(data.error || "อัปโหลดรูปลายเซ็นไม่สำเร็จ");
+      }
+
+      setEditor((prev) =>
+        prev
+          ? {
+              ...prev,
+              includeCertificateSignatory: true,
+              certificateSignatureUrl: String(data.url),
+            }
+          : prev,
+      );
+    } catch (err) {
+      setSignatureError(
+        err instanceof Error ? err.message : "อัปโหลดรูปลายเซ็นไม่สำเร็จ",
+      );
+    } finally {
+      setUploadingSignature(false);
+    }
+  };
+
+  const handleRemoveSignature = async () => {
+    const currentSig = editor.certificateSignatureUrl?.trim() || "";
+    if (!currentSig || deletingSignature) return;
+    setSignatureError(null);
+    setDeletingSignature(true);
+    try {
+      const companyDefaultSig =
+        activeCompanyRecord?.certificateSignatureUrl?.trim() || "";
+      if (
+        currentSig.startsWith("/api/signatures/") &&
+        currentSig !== companyDefaultSig
+      ) {
+        const token =
+          typeof window !== "undefined"
+            ? window.localStorage.getItem("aag_auth_token") || ""
+            : "";
+        await fetch("/api/uploads/signature", {
+          method: "DELETE",
+          credentials: "same-origin",
+          headers: {
+            "Content-Type": "application/json",
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({ url: currentSig }),
+        }).catch(() => {});
+      }
+      setEditor((prev) =>
+        prev ? { ...prev, certificateSignatureUrl: "" } : prev,
+      );
+      if (signatureFileInputRef.current) {
+        signatureFileInputRef.current.value = "";
+      }
+    } finally {
+      setDeletingSignature(false);
+    }
+  };
+
   // ดึงรายชื่อหมวดหมู่ทั้งหมดจาก API (/api/categories) มารวมกับหมวดหมู่พื้นฐาน
   useEffect(() => {
     let cancelled = false;
@@ -1099,6 +1282,18 @@ export default function CreateCourseModal({
         setSelectedLessonIdx(i);
         setStepValidationMsg(
           `กรุณาอัปโหลดไฟล์ PDF หรือระบุลิงก์เอกสารในบทเรียนที่ ${i + 1} (แท็บ 2)`,
+        );
+        scrollValidationIntoView();
+        return;
+      }
+    }
+
+    if (editor.passingScore !== undefined && editor.passingScore !== null) {
+      const ps = Number(editor.passingScore);
+      if (!Number.isFinite(ps) || ps < 1 || ps > 100) {
+        setActiveStep("quiz");
+        setStepValidationMsg(
+          "กรุณาระบุเกณฑ์คะแนนสอบผ่านระหว่าง 1 ถึง 100% (แท็บ 3)",
         );
         scrollValidationIntoView();
         return;
@@ -1660,7 +1855,7 @@ export default function CreateCourseModal({
                       </span>
                       <input
                         type="file"
-                        accept="image/jpeg,image/png,image/webp,video/mp4,video/webm"
+                        accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov"
                         disabled={uploadingCover || busy}
                         style={{ display: "none" }}
                         onChange={async (e) => {
@@ -1860,30 +2055,45 @@ export default function CreateCourseModal({
                 onDragOver={handleDropZoneDragOver}
                 onDragLeave={handleDropZoneDragLeave}
                 onDrop={handleDropZoneDrop}
-                className={`flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border border-dashed transition-all cursor-pointer ${
+                className={`block px-3 py-2.5 rounded-xl border border-dashed transition-all cursor-pointer ${
                   isDraggingFiles
                     ? "border-emerald-600 bg-emerald-50"
                     : "border-emerald-300 bg-emerald-50/40 hover:bg-emerald-50/80"
                 }`}
               >
-                <div className="flex items-center gap-2 min-w-0">
-                  <div className="w-7 h-7 rounded-lg bg-emerald-600/10 text-emerald-700 flex items-center justify-center shrink-0">
-                    <Upload size={14} />
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div className="w-7 h-7 rounded-lg bg-emerald-600/10 text-emerald-700 flex items-center justify-center shrink-0">
+                      <Upload size={14} />
+                    </div>
+                    <div className="min-w-0">
+                      <span className="text-xs font-bold text-emerald-950 block truncate">
+                        {uploadingIndex === -1
+                          ? uploadStatus || "กำลังนำเข้าวิดีโอ..."
+                          : "นำเข้าวิดีโอหลายไฟล์พร้อมกัน"}
+                      </span>
+                      <span className="text-[10px] text-emerald-700 block truncate">
+                        เลือกหลายไฟล์ MP4/WebM/MOV (รองรับไฟล์ขนาดใหญ่ไม่จำกัด)
+                      </span>
+                    </div>
                   </div>
-                  <div className="min-w-0">
-                    <span className="text-xs font-bold text-emerald-950 block truncate">
-                      {uploadingIndex === -1
-                        ? uploadStatus || "กำลังนำเข้าวิดีโอ..."
-                        : "นำเข้าวิดีโอหลายไฟล์พร้อมกัน"}
+                  {uploadingIndex === -1 && typeof uploadProgress === "number" && (
+                    <span className="text-xs font-extrabold text-emerald-800 shrink-0 tabular-nums">
+                      {uploadProgress}%
                     </span>
-                    <span className="text-[10px] text-emerald-700 block truncate">
-                      เลือกหลายไฟล์ MP4/WebM เพื่อสร้างบทเรียนอัตโนมัติ
-                    </span>
-                  </div>
+                  )}
                 </div>
+                {uploadingIndex === -1 && typeof uploadProgress === "number" && (
+                  <div className="mt-2 h-2 w-full rounded-full bg-emerald-200/70 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-gradient-to-r from-emerald-600 to-teal-500 transition-all duration-200"
+                      style={{ width: `${Math.max(2, Math.min(100, uploadProgress))}%` }}
+                    />
+                  </div>
+                )}
                 <input
                   type="file"
-                  accept="video/mp4,video/webm"
+                  accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov"
                   multiple
                   disabled={busy || uploadingIndex !== null}
                   style={{ display: "none" }}
@@ -2351,7 +2561,7 @@ export default function CreateCourseModal({
                     <div className="flex items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1.5 text-xs font-bold text-gray-800">
                         <Video size={15} className="text-emerald-700" />
-                        วิดีโอประจำบทเรียน (MP4 / WebM)
+                        วิดีโอประจำบทเรียน (MP4 / WebM / MOV)
                       </span>
                       {currentLesson.videoUrl && (
                         <button
@@ -2394,7 +2604,7 @@ export default function CreateCourseModal({
                         </span>
                         <input
                           type="file"
-                          accept="video/mp4,video/webm"
+                          accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov"
                           disabled={busy || uploadingIndex !== null}
                           style={{ display: "none" }}
                           onChange={(e) => {
@@ -2415,22 +2625,38 @@ export default function CreateCourseModal({
 
                       <input
                         type="text"
-                        placeholder="https://... หรือ /videos/..."
+                        placeholder="https://drive.google.com/... หรือ /api/videos/..."
                         value={currentLesson.videoUrl || ""}
                         onChange={(e) => {
                           const val = e.target.value;
+                          const isGDrive = isGoogleDriveVideoUrl(val);
                           setEditor({
                             ...editor,
                             lessons: editor.lessons.map((x, j) =>
                               j === safeLessonIdx
-                                ? { ...x, videoUrl: val }
+                                ? {
+                                    ...x,
+                                    videoUrl: val,
+                                    ...(isGDrive && !x.videoDurationSeconds
+                                      ? {
+                                          videoDurationSeconds: Math.max(
+                                            60,
+                                            (Number(x.minutes) || 10) * 60,
+                                          ),
+                                        }
+                                      : {}),
+                                  }
                                 : x,
                             ),
                           });
                         }}
                         onBlur={async (e) => {
                           const val = e.target.value.trim();
-                          if (val && !currentLesson.videoDurationSeconds) {
+                          if (
+                            val &&
+                            !isGoogleDriveVideoUrl(val) &&
+                            !currentLesson.videoDurationSeconds
+                          ) {
                             const dur = await detectVideoDuration(val);
                             if (dur > 0) {
                               setEditor((prev) =>
@@ -2458,6 +2684,42 @@ export default function CreateCourseModal({
                         className="flex-1 px-3 py-2 rounded-xl border border-gray-200 bg-white text-xs text-gray-800 focus:outline-none focus:border-emerald-600"
                       />
                     </div>
+
+                    {uploadingIndex === safeLessonIdx && (
+                      <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200/80 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span className="font-semibold text-emerald-900 truncate">
+                            {uploadStatus || "กำลังอัปโหลดวิดีโอ…"}
+                          </span>
+                          <span className="font-extrabold text-emerald-700 shrink-0 tabular-nums">
+                            {typeof uploadProgress === "number"
+                              ? `${uploadProgress}%`
+                              : "0%"}
+                          </span>
+                        </div>
+                        <div className="h-2 w-full rounded-full bg-emerald-200/70 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-gradient-to-r from-emerald-600 to-teal-500 transition-all duration-200"
+                            style={{
+                              width: `${Math.max(
+                                2,
+                                Math.min(100, uploadProgress ?? 0),
+                              )}%`,
+                            }}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {currentLesson.videoUrl &&
+                      getGoogleDriveEmbedUrl(currentLesson.videoUrl) && (
+                        <div className="px-3 py-2 rounded-xl bg-emerald-50/70 border border-emerald-200/80 text-xs text-emerald-800 flex items-center gap-2">
+                          <CheckCircle2 size={14} className="text-emerald-600 shrink-0" />
+                          <span>
+                            ตรวจพบลิงก์ Google Drive — ระบบจะแปลงเป็นตัวเล่น Embed อัตโนมัติ (กรุณาตั้งค่าแชร์ไฟล์เป็น &ldquo;ทุกคนที่มีลิงก์สามารถดูได้&rdquo;)
+                          </span>
+                        </div>
+                      )}
 
                     {currentLesson.videoUrl && (
                       <div className="p-2.5 rounded-xl bg-white border border-emerald-200/80 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -2555,9 +2817,69 @@ export default function CreateCourseModal({
               </div>
             )}
 
+            {/* การตั้งค่าเกณฑ์คะแนนสอบผ่านประจำหลักสูตร */}
+            <div className="bg-white rounded-2xl border border-gray-100 shadow-xs p-4 sm:p-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-start gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200/80 flex items-center justify-center shrink-0">
+                    <Award size={19} />
+                  </div>
+                  <div className="min-w-0">
+                    <label
+                      htmlFor="course-passing-score-input"
+                      className="block text-sm font-bold text-gray-900"
+                    >
+                      เกณฑ์คะแนนสอบผ่าน (%)
+                    </label>
+                    <p className="m-0 mt-0.5 text-xs text-gray-500 leading-relaxed">
+                      กำหนดเกณฑ์คะแนนผ่านตั้งแต่ 1 - 100% (หากเว้นว่างไว้ ระบบจะตั้งค่าเริ่มต้นเป็น {DEFAULT_PASSING_SCORE}% อัตโนมัติ)
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3 shrink-0">
+                  <div className="relative w-32">
+                    <input
+                      id="course-passing-score-input"
+                      type="number"
+                      min={1}
+                      max={100}
+                      step={1}
+                      placeholder={String(DEFAULT_PASSING_SCORE)}
+                      value={editor.passingScore ?? ""}
+                      onChange={(e) => {
+                        const raw = e.target.value.trim();
+                        if (raw === "") {
+                          setEditor({ ...editor, passingScore: undefined });
+                          return;
+                        }
+                        const num = Number(raw);
+                        if (Number.isFinite(num)) {
+                          setEditor({ ...editor, passingScore: num });
+                        }
+                      }}
+                      className="w-full pl-3.5 pr-8 py-2 rounded-xl border border-gray-200 bg-white text-sm font-bold text-gray-900 tabular-nums focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15"
+                    />
+                    <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-gray-400 pointer-events-none">
+                      %
+                    </span>
+                  </div>
+
+                  {quizList.length > 0 && (
+                    <span className="px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200/80 text-xs font-semibold text-emerald-800 whitespace-nowrap tabular-nums">
+                      เกณฑ์ผ่าน {resolveCoursePassingScore(editor)}% (ถูกอย่างน้อย{" "}
+                      {Math.ceil((quizList.length * resolveCoursePassingScore(editor)) / 100)}/
+                      {quizList.length} ข้อ)
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-              {/* ฝั่งซ้าย (lg:col-span-4) — รายการข้อสอบ */}
-              <div className="lg:col-span-4 bg-white rounded-2xl border border-gray-100 shadow-xs p-4 space-y-3">
+              {/* ฝั่งซ้าย (lg:col-span-4) — รายการข้อสอบ + การ์ดผู้รับรองใบประกาศนียบัตร */}
+              <div className="lg:col-span-4 space-y-4">
+                <div className="bg-white rounded-2xl border border-gray-100 shadow-xs p-4 space-y-3">
                 <div className="flex items-center justify-between">
                   <div>
                     <h3 className="text-sm font-bold text-gray-900 m-0">
@@ -2712,6 +3034,297 @@ export default function CreateCourseModal({
                       คลิกเลือกไฟล์ หรือลากไฟล์ .xlsx, .xls, .csv มาวางที่นี่
                     </div>
                   </div>
+                </div>
+                </div>
+
+                {/* การ์ดผู้รับรองใบประกาศนียบัตร (ไม่บังคับ) — วางใต้การ์ดรายการคำถามในคอลัมน์ซ้ายแบบ Vertical Stack */}
+                <div
+                  className={`bg-white rounded-2xl border shadow-xs p-4 transition-all ${
+                    isSignatoryEnabled
+                      ? "border-emerald-200/90"
+                      : "border-gray-100"
+                  }`}
+                >
+                  {/* ด้านบน: ไอคอน + หัวข้อ + ป้ายสถานะ + คำอธิบายสั้นๆ */}
+                  <div className="flex flex-col gap-3">
+                    <div className="flex items-start gap-2.5">
+                      <div
+                        className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 transition-colors ${
+                          isSignatoryEnabled
+                            ? "bg-emerald-50 text-emerald-700 border-emerald-200/80"
+                            : "bg-slate-50 text-slate-500 border-slate-200/80"
+                        }`}
+                      >
+                        <PenTool size={16} />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <h3 className="m-0 text-xs sm:text-sm font-bold text-gray-900 leading-snug">
+                            ผู้รับรองใบประกาศนียบัตร (ไม่บังคับ)
+                          </h3>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                              isSignatoryEnabled
+                                ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                : "bg-slate-100 text-slate-500 border-slate-200"
+                            }`}
+                          >
+                            {isSignatoryEnabled
+                              ? "เปิดใช้งาน"
+                              : "ไม่ระบุผู้รับรอง"}
+                          </span>
+                        </div>
+                        <p className="m-0 mt-1 text-[11px] text-gray-500 leading-relaxed">
+                          {isSignatoryEnabled
+                            ? editor.certificateSignatoryName?.trim()
+                              ? `ผู้รับรอง: ${editor.certificateSignatoryName.trim()}${editor.certificateSignatoryTitle?.trim() ? ` (${editor.certificateSignatoryTitle.trim()})` : ""}`
+                              : "กรอกชื่อ ตำแหน่ง และอัปโหลดรูปลายเซ็นด้านล่าง"
+                            : "หากไม่เปิดใช้งาน ใบประกาศนียบัตรจะแสดงโดยไม่มีชื่อผู้รับรองและลายเซ็น"}
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* ด้านล่าง: ปุ่มเต็มความกว้าง หรือแถบควบคุม ย่อ/ปิดใช้งาน */}
+                    {!isSignatoryEnabled ? (
+                      <button
+                        type="button"
+                        onClick={() => handleToggleSignatory(true)}
+                        className="w-full py-2.5 px-3.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+                      >
+                        <Plus size={14} />
+                        <span>เพิ่มผู้รับรองบนเกียรติบัตร</span>
+                      </button>
+                    ) : (
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setIsSignatoryExpanded((prev) => !prev)
+                          }
+                          className="flex-1 py-2 px-3 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-semibold flex items-center justify-center gap-1 transition-colors cursor-pointer"
+                        >
+                          {isSignatoryExpanded ? (
+                            <>
+                              <ChevronUp size={14} />
+                              <span>ย่อฟอร์ม</span>
+                            </>
+                          ) : (
+                            <>
+                              <ChevronDown size={14} />
+                              <span>แก้ไขรายละเอียด</span>
+                            </>
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={isSignatoryEnabled}
+                          aria-label="ปิดการแสดงผู้รับรองบนใบประกาศนียบัตร"
+                          onClick={() => handleToggleSignatory(false)}
+                          className="py-2 px-3 rounded-xl bg-emerald-50 hover:bg-rose-50 text-emerald-800 hover:text-rose-700 border border-emerald-200 hover:border-rose-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+                          title="คลิกเพื่อปิดและไม่แสดงผู้รับรองบนใบประกาศนียบัตร"
+                        >
+                          <span className="w-7 h-4 rounded-full bg-emerald-600 relative inline-flex items-center px-0.5 transition-colors">
+                            <span className="w-3 h-3 rounded-full bg-white shadow-2xs translate-x-3 transition-transform" />
+                          </span>
+                          <span>ปิดใช้งาน</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* ฟอร์มขยายแนวตั้ง 1 คอลัมน์ (flex-col gap-3) พอดีความกว้างคอลัมน์ซ้าย */}
+                  {isSignatoryEnabled && isSignatoryExpanded && (
+                    <div className="mt-3.5 pt-3.5 border-t border-emerald-100/90 flex flex-col gap-3 animate-in fade-in duration-150">
+                      {companyHasDefaultSignatory && activeCompanyRecord && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSignatureError(null);
+                            setEditor({
+                              ...editor,
+                              includeCertificateSignatory: true,
+                              certificateSignatoryName:
+                                activeCompanyRecord.certificateSignatoryName?.trim() ||
+                                "",
+                              certificateSignatoryTitle:
+                                activeCompanyRecord.certificateSignatoryTitle?.trim() ||
+                                "",
+                              certificateSignatureUrl:
+                                activeCompanyRecord.certificateSignatureUrl?.trim() ||
+                                "",
+                            });
+                          }}
+                          className="w-full py-1.5 px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200/80 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                        >
+                          <RefreshCw size={12} />
+                          <span>ดึงค่าเริ่มต้นของบริษัท ({effectiveCompany})</span>
+                        </button>
+                      )}
+
+                      <div>
+                        <label
+                          htmlFor="course-signatory-name"
+                          className="block text-xs font-bold text-gray-700 mb-1"
+                        >
+                          ชื่อผู้รับรอง
+                        </label>
+                        <input
+                          id="course-signatory-name"
+                          type="text"
+                          maxLength={150}
+                          placeholder="เช่น นายสมชาย ใจดี"
+                          value={editor.certificateSignatoryName || ""}
+                          onChange={(e) => {
+                            setEditor({
+                              ...editor,
+                              includeCertificateSignatory: true,
+                              certificateSignatoryName: e.target.value,
+                            });
+                          }}
+                          className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-white text-xs sm:text-sm text-gray-900 placeholder:text-gray-400 focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="course-signatory-title"
+                          className="block text-xs font-bold text-gray-700 mb-1"
+                        >
+                          ตำแหน่งผู้รับรอง
+                        </label>
+                        <input
+                          id="course-signatory-title"
+                          type="text"
+                          maxLength={150}
+                          placeholder="เช่น ผู้อำนวยการฝ่ายทรัพยากรบุคคล"
+                          value={editor.certificateSignatoryTitle || ""}
+                          onChange={(e) => {
+                            setEditor({
+                              ...editor,
+                              includeCertificateSignatory: true,
+                              certificateSignatoryTitle: e.target.value,
+                            });
+                          }}
+                          className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-white text-xs sm:text-sm text-gray-900 placeholder:text-gray-400 focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15"
+                        />
+                      </div>
+
+                      <div className="space-y-2">
+                        <label className="block text-xs font-bold text-gray-700">
+                          รูปลายเซ็นผู้รับรอง
+                        </label>
+
+                        <input
+                          ref={signatureFileInputRef}
+                          type="file"
+                          accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"
+                          className="hidden"
+                          aria-label="เลือกไฟล์รูปลายเซ็นผู้รับรอง"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (file) {
+                              void handleUploadSignatureFile(file);
+                              e.target.value = "";
+                            }
+                          }}
+                        />
+
+                        <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/70 p-3 flex flex-col items-center gap-2.5">
+                          {/* พรีวิวรูปลายเซ็น + เส้นลายเซ็น */}
+                          <div className="w-full bg-[#FDFBF7] border border-slate-200/80 rounded-xl px-3 py-2.5 text-center">
+                            <div className="h-12 flex items-end justify-center">
+                              {editor.certificateSignatureUrl ? (
+                                <img
+                                  src={editor.certificateSignatureUrl}
+                                  alt="ตัวอย่างรูปลายเซ็นผู้รับรอง"
+                                  className="max-h-12 w-auto max-w-[160px] object-contain mx-auto select-none"
+                                />
+                              ) : (
+                                <span className="text-[11px] text-slate-400 italic pb-1">
+                                  ยังไม่ได้อัปโหลดรูปลายเซ็น
+                                </span>
+                              )}
+                            </div>
+                            <div className="border-b border-slate-400 w-32 mx-auto my-1.5" />
+                            <p className="m-0 text-xs font-bold text-slate-800 truncate">
+                              {editor.certificateSignatoryName?.trim() ||
+                                DEFAULT_CERTIFICATE_SIGNATORY_NAME}
+                            </p>
+                            <p className="m-0 text-[10px] text-slate-500 truncate mt-0.5">
+                              {editor.certificateSignatoryTitle?.trim() ||
+                                DEFAULT_CERTIFICATE_SIGNATORY_TITLE}
+                            </p>
+                          </div>
+
+                          <div className="w-full flex flex-col gap-1.5">
+                            <button
+                              type="button"
+                              disabled={uploadingSignature || deletingSignature}
+                              onClick={() =>
+                                signatureFileInputRef.current?.click()
+                              }
+                              className="w-full py-2 px-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold flex items-center justify-center gap-1.5 shadow-2xs transition-colors cursor-pointer disabled:opacity-50"
+                            >
+                              {uploadingSignature ? (
+                                <>
+                                  <Loader2 size={13} className="animate-spin" />
+                                  <span>กำลังอัปโหลด...</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Upload size={13} />
+                                  <span>
+                                    {editor.certificateSignatureUrl
+                                      ? "เปลี่ยนรูปลายเซ็น"
+                                      : "อัปโหลดรูปลายเซ็น"}
+                                  </span>
+                                </>
+                              )}
+                            </button>
+
+                            {editor.certificateSignatureUrl && (
+                              <button
+                                type="button"
+                                disabled={
+                                  uploadingSignature || deletingSignature
+                                }
+                                onClick={() => void handleRemoveSignature()}
+                                className="w-full py-1.5 px-3 rounded-xl bg-white hover:bg-rose-50 text-rose-600 border border-rose-200 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                              >
+                                {deletingSignature ? (
+                                  <>
+                                    <Loader2
+                                      size={13}
+                                      className="animate-spin"
+                                    />
+                                    <span>กำลังลบ...</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Trash2 size={13} />
+                                    <span>ลบรูปลายเซ็น</span>
+                                  </>
+                                )}
+                              </button>
+                            )}
+                          </div>
+
+                          <p className="m-0 text-[10px] text-slate-500 text-center">
+                            แนะนำไฟล์ PNG พื้นหลังโปร่งใส ขนาดไม่เกิน 2MB
+                          </p>
+                        </div>
+
+                        {signatureError && (
+                          <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-semibold flex items-center gap-2">
+                            <AlertCircle size={13} className="shrink-0" />
+                            <span>{signatureError}</span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -2948,7 +3561,7 @@ export default function CreateCourseModal({
           <Sparkles size={14} className="text-emerald-600 shrink-0" />
           <span>
             รวม {editor.lessons.length} บทเรียน ({totalMinutes} นาที) · แบบทดสอบ{" "}
-            {quizList.length} ข้อ
+            {quizList.length} ข้อ · เกณฑ์ผ่าน {resolveCoursePassingScore(editor)}%
           </span>
         </div>
 

@@ -13,6 +13,7 @@ import {
 } from "../../../../lib/store.ts";
 import {
   isAdminRole,
+  normalizeAvatarSource,
   normalizeCompanyCode,
   normalizeRole,
   resolveCourseCompany,
@@ -32,6 +33,7 @@ import {
   syncAssignedCoursesForCompanyChange,
 } from "../../../../lib/permissions.ts";
 import { resolveEmpId } from "../../../../lib/learner-reports.ts";
+import { triggerBackgroundMicrosoftAvatarSync } from "../../../../lib/microsoft-avatar-sync.ts";
 import {
   createBulkNotifications,
   createNotification,
@@ -270,6 +272,8 @@ export async function GET(req: NextRequest) {
         empId,
         name,
         email,
+        avatarUrl: typeof u.avatarUrl === "string" ? u.avatarUrl : "",
+        avatarSource: normalizeAvatarSource(u.avatarSource),
         role,
         company,
         department: String(u.department || "").trim(),
@@ -301,6 +305,7 @@ export async function GET(req: NextRequest) {
     });
 
     filtered.sort((a, b) => a.name.localeCompare(b.name, "th"));
+    triggerBackgroundMicrosoftAvatarSync(rawUsers);
 
     return NextResponse.json(
       {

@@ -45,6 +45,12 @@ const dynamicDevHosts = getDynamicDevHosts();
 const config: NextConfig = {
   distDir: ".next-build",
   poweredByHeader: false,
+  experimental: {
+    serverActions: {
+      bodySizeLimit: "5gb",
+    },
+    proxyClientMaxBodySize: "5gb",
+  },
   allowedDevOrigins: dynamicDevHosts,
   images: {
     remotePatterns: dynamicDevHosts.map((hostname) => ({
@@ -52,6 +58,14 @@ const config: NextConfig = {
       hostname,
       port: "3000",
     })),
+  },
+  async rewrites() {
+    return [
+      {
+        source: "/uploads/avatars/:filename",
+        destination: "/api/avatars/:filename",
+      },
+    ];
   },
   async headers() {
     return [

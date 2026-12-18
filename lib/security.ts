@@ -9,6 +9,8 @@ import {
   normalizeCompanyCode,
   normalizeRole,
 } from "./types.ts";
+import { isGoogleDriveVideoUrl } from "./video-url.ts";
+import { isValidSignatureUrl } from "./signature.ts";
 import {
   randomBytes,
   scryptSync,
@@ -54,11 +56,33 @@ function secret() {
     ? value
     : DEFAULT_PERSISTENT_SECRET;
 }
-export function signSession(id: string, role?: Role): string {
+export interface SessionPayload {
+  id: string;
+  role?: PrimaryRole;
+  company?: string;
+  hasCompany?: boolean;
+}
+
+export function signSession(
+  id: string,
+  role?: Role,
+  company?: string | null,
+): string {
+  const hasExplicitCompanyArg = company !== undefined;
+  const normalizedCompany = hasExplicitCompanyArg
+    ? normalizeCompanyCode(company)
+    : "";
+  const hasCompany = normalizedCompany.length > 0 && normalizedCompany !== "ALL";
   const body = Buffer.from(
     JSON.stringify({
       id,
       ...(role ? { role: normalizeRole(role) } : {}),
+      ...(hasExplicitCompanyArg
+        ? {
+            ...(hasCompany ? { company: normalizedCompany } : {}),
+            hasCompany,
+          }
+        : {}),
       expires: Date.now() + 7 * 86400000,
     }),
   ).toString("base64url");
@@ -66,9 +90,7 @@ export function signSession(id: string, role?: Role): string {
     body + "." + createHmac("sha256", secret()).update(body).digest("base64url")
   );
 }
-export function readSessionPayload(
-  token: string,
-): { id: string; role?: PrimaryRole } | null {
+export function readSessionPayload(token: string): SessionPayload | null {
   try {
     const [body, signature] = token.split(".");
     const expected = createHmac("sha256", secret()).update(body).digest();
@@ -77,11 +99,24 @@ export function readSessionPayload(
       return null;
     const data = JSON.parse(
       Buffer.from(body, "base64url").toString("utf8"),
-    ) as { id: string; role?: string; expires: number };
+    ) as {
+      id: string;
+      role?: string;
+      company?: string;
+      hasCompany?: boolean;
+      expires: number;
+    };
     if (data.expires <= Date.now() || !data.id) return null;
+    const normalizedCompany = normalizeCompanyCode(data.company);
     return {
       id: data.id,
       ...(data.role ? { role: normalizeRole(data.role) } : {}),
+      ...(normalizedCompany && normalizedCompany !== "ALL"
+        ? { company: normalizedCompany }
+        : {}),
+      ...(typeof data.hasCompany === "boolean"
+        ? { hasCompany: data.hasCompany }
+        : {}),
     };
   } catch {
     return null;
@@ -205,16 +240,32 @@ export function validateCourse(value: unknown): CourseData {
       };
     }
 
-    const videoUrl = String(l.videoUrl || "");
+    const videoUrl = String(l.videoUrl || "").trim();
+    if (videoUrl.toLowerCase().startsWith("data:video")) {
+      throw new Error(
+        "ห้ามส่งไฟล์วิดีโอแบบ Base64 ในข้อมูลคอร์ส กรุณาอัปโหลดไฟล์วิดีโอผ่านระบบก่อนบันทึก",
+      );
+    }
     if (
       videoUrl &&
-      !/^https:\/\/[^\s]+$/.test(videoUrl) &&
-      !/^\/videos\/[a-zA-Z0-9_-]+\.(mp4|webm)$/.test(videoUrl)
+      !/^https:\/\/[^\s]+$/i.test(videoUrl) &&
+      !/^\/(?:api\/)?videos\/[a-zA-Z0-9._-]+\.(mp4|webm|mov)$/i.test(videoUrl)
     )
-      throw new Error("ใช้ลิงก์ HTTPS หรือไฟล์ MP4/WebM ใน /videos/");
-    const videoDurationSeconds = Number(l.videoDurationSeconds);
+      throw new Error(
+        "ใช้ลิงก์ HTTPS หรือไฟล์วิดีโอ MP4/WebM/MOV ที่อัปโหลดในระบบเท่านั้น",
+      );
+    const isGoogleDrive = isGoogleDriveVideoUrl(videoUrl);
+    const rawDurationSeconds = Number(l.videoDurationSeconds);
+    const videoDurationSeconds =
+      isGoogleDrive &&
+      (!Number.isInteger(rawDurationSeconds) ||
+        rawDurationSeconds < 1 ||
+        rawDurationSeconds > 86400)
+        ? Math.min(86400, Math.max(1, Math.round(minutes * 60)))
+        : rawDurationSeconds;
     if (
       videoUrl &&
+      !isGoogleDrive &&
       (!Number.isInteger(videoDurationSeconds) ||
         videoDurationSeconds < 1 ||
         videoDurationSeconds > 86400)
@@ -297,6 +348,63 @@ export function validateCourse(value: unknown): CourseData {
   const normalizedCompany = normalizeCompanyCode(rawCompanyInput).slice(0, 50);
   const resolvedCompany: Company = (normalizedCompany || "AGE") as Company;
 
+  const thumbnailRaw =
+    typeof input.thumbnail === "string" && input.thumbnail.trim()
+      ? input.thumbnail.trim()
+      : undefined;
+  if (thumbnailRaw && thumbnailRaw.toLowerCase().startsWith("data:video")) {
+    throw new Error(
+      "ห้ามส่งวิดีโอหน้าปกแบบ Base64 ในข้อมูลคอร์ส กรุณาอัปโหลดผ่านระบบก่อนบันทึก",
+    );
+  }
+
+  const rawPassingScore = input.passingScore;
+  let passingScore = 70;
+  if (
+    rawPassingScore !== undefined &&
+    rawPassingScore !== null &&
+    !(typeof rawPassingScore === "string" && rawPassingScore.trim() === "")
+  ) {
+    const parsedPassingScore = Number(rawPassingScore);
+    if (
+      !Number.isFinite(parsedPassingScore) ||
+      parsedPassingScore < 1 ||
+      parsedPassingScore > 100
+    ) {
+      throw new Error("เกณฑ์คะแนนสอบผ่านต้องอยู่ระหว่าง 1 ถึง 100%");
+    }
+    passingScore = Math.round(parsedPassingScore);
+  }
+
+  const certificateSignatoryName =
+    typeof input.certificateSignatoryName === "string" &&
+    input.certificateSignatoryName.trim()
+      ? input.certificateSignatoryName.trim().slice(0, 150)
+      : undefined;
+  const certificateSignatoryTitle =
+    typeof input.certificateSignatoryTitle === "string" &&
+    input.certificateSignatoryTitle.trim()
+      ? input.certificateSignatoryTitle.trim().slice(0, 150)
+      : undefined;
+  const rawSignatureUrl =
+    typeof input.certificateSignatureUrl === "string"
+      ? input.certificateSignatureUrl.trim()
+      : "";
+  if (rawSignatureUrl && !isValidSignatureUrl(rawSignatureUrl)) {
+    throw new Error(
+      "URL รูปลายเซ็นไม่ถูกต้อง กรุณาอัปโหลดผ่านระบบหรือใช้ลิงก์ HTTPS เท่านั้น",
+    );
+  }
+  const certificateSignatureUrl = rawSignatureUrl || undefined;
+  const includeCertificateSignatory =
+    typeof input.includeCertificateSignatory === "boolean"
+      ? input.includeCertificateSignatory
+      : Boolean(
+          certificateSignatoryName ||
+            certificateSignatoryTitle ||
+            certificateSignatureUrl,
+        );
+
   return {
     title: input.title.trim(),
     description: String(input.description || "").slice(0, 1000),
@@ -304,10 +412,7 @@ export function validateCourse(value: unknown): CourseData {
     company: resolvedCompany,
     companyId: resolvedCompany,
     companyCode: resolvedCompany,
-    thumbnail:
-      typeof input.thumbnail === "string" && input.thumbnail.trim()
-        ? input.thumbnail.trim()
-        : undefined,
+    thumbnail: thumbnailRaw,
     instructor: String(input.instructor || "AAG+ Academy").slice(0, 100),
     subtitle: "Grow your potential",
     level: "ทุกระดับ",
@@ -320,6 +425,17 @@ export function validateCourse(value: unknown): CourseData {
     )
       ? (input.targetRole as CourseTargetRole)
       : "all",
+    passingScore,
+    includeCertificateSignatory,
+    ...(includeCertificateSignatory && certificateSignatoryName
+      ? { certificateSignatoryName }
+      : {}),
+    ...(includeCertificateSignatory && certificateSignatoryTitle
+      ? { certificateSignatoryTitle }
+      : {}),
+    ...(includeCertificateSignatory && certificateSignatureUrl
+      ? { certificateSignatureUrl }
+      : {}),
     duration: lessons.reduce((a, l) => a + l.minutes, 0),
     lessons,
     quiz: validatedQuiz,

@@ -29,7 +29,10 @@ import {
   getRoleLabel,
   normalizeRole,
   normalizeCompanyCode,
+  hasSelectedCompany,
   resolveCourseCompany,
+  DEFAULT_PASSING_SCORE,
+  resolveCoursePassingScore,
   canManageCourses,
   isAdminRole,
   sortCoursesLatestFirst,
@@ -37,12 +40,18 @@ import {
 import { CompanyProvider, useCompany } from "../lib/company-context";
 import { courseProgress, isCourseCompleted } from "../lib/course-progress";
 import { formatLessonTitle } from "../lib/lesson-format";
+import {
+  isSupportedVideoFile,
+  uploadVideoInChunks,
+  type VideoUploadProgress,
+} from "../lib/chunked-video-upload";
 import Navbar from "../components/layout/Navbar";
 import Sidebar, { type NavItem } from "../components/layout/Sidebar";
 import EnterpriseLoader from "../components/common/EnterpriseLoader";
 import ViewLoading from "../components/common/ViewLoading";
 import FullScreenLoader from "../components/common/FullScreenLoader";
 import AccessDeniedState from "../components/common/AccessDeniedState";
+import CompanyDeletedScreen from "../components/common/CompanyDeletedScreen";
 import {
   filterCoursesByAllowedCompanies,
   getEffectivePermissions,
@@ -173,6 +182,7 @@ async function api(
   score?: number;
   total?: number;
   percent?: number;
+  passingScore?: number;
   passThreshold?: number;
   id: string;
 }>;
@@ -199,29 +209,54 @@ async function api(path: string, method = "GET", body?: unknown) {
     throw Error("เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่อีกครั้ง");
   }
   const data = await safeParseJson(r);
+  if (r.status === 404 && data?.code === "COMPANY_DELETED") {
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.removeItem("aag_active_company");
+      } catch {}
+      window.dispatchEvent(
+        new CustomEvent("aag:company-deleted", {
+          detail: {
+            deletedCompany: String(data.deletedCompany || ""),
+            hasOtherCompanies: data.hasOtherCompanies ?? true,
+            availableCompaniesCount: data.availableCompaniesCount ?? 1,
+          },
+        }),
+      );
+    }
+    const deletedErr = new Error(
+      data.error || "ไม่พบพื้นที่การเรียนรู้นี้ — บริษัทนี้ถูกลบออกจากระบบแล้ว",
+    ) as Error & { code?: string };
+    deletedErr.code = "COMPANY_DELETED";
+    throw deletedErr;
+  }
   if (!r.ok) throw Error(data.error || data.message || "เกิดข้อผิดพลาด");
   return data;
 }
 
 async function uploadVideoFile(
   file: File,
+  onProgress?: (progress: VideoUploadProgress) => void,
 ): Promise<{ ok: boolean; url: string; filename: string }> {
-  const formData = new FormData();
-  formData.append("video", file);
-  const r = await fetch(getApiEndpoint("admin/upload"), {
-    method: "POST",
-    credentials: "same-origin",
-    headers: getAuthHeaders(),
-    body: formData,
+  return uploadVideoInChunks(file, {
+    endpoint: getApiEndpoint("admin/upload-video"),
+    prefix: "upload",
+    authHeaders: getAuthHeaders(),
+    onProgress,
   });
-  const data = await safeParseJson(r);
-  if (!r.ok) throw Error(data.error || "อัปโหลดวิดีโอไม่สำเร็จ");
-  return data;
 }
 
 async function uploadCoverImage(
   file: File,
 ): Promise<{ ok: boolean; url: string; filename: string }> {
+  // หากเป็นไฟล์วิดีโอหน้าปก ให้แบ่งส่งแบบ Chunked Upload เพื่อไม่ติดขนาดไฟล์
+  if (isSupportedVideoFile(file)) {
+    return uploadVideoInChunks(file, {
+      endpoint: getApiEndpoint("admin/upload-video"),
+      prefix: "cover",
+      authHeaders: getAuthHeaders(),
+    });
+  }
   const formData = new FormData();
   formData.append("image", file);
   const r = await fetch(getApiEndpoint("admin/upload-image"), {
@@ -297,6 +332,8 @@ const emptyCourse = (company: Company = "AGE"): CourseDraft => {
             : `${normCompany} Academy`,
     color: "mint",
     targetRole: "all",
+    passingScore: DEFAULT_PASSING_SCORE,
+    includeCertificateSignatory: false,
     lessons: [
       {
         title: "",
@@ -365,6 +402,8 @@ function AcademyContent({
     setActiveCompany,
     companyInfo,
     allowedCompanies,
+    companies: liveCompanies,
+    deletedCompanyCode,
     refreshCompanies,
   } = useCompany();
   const [ready, setReady] = useState(initialReady),
@@ -386,6 +425,7 @@ function AcademyContent({
     [editor, setEditor] = useState<CourseDraft | null>(null),
     [uploadingIndex, setUploadingIndex] = useState<number | null>(null),
     [uploadStatus, setUploadStatus] = useState<string>(""),
+    [uploadProgress, setUploadProgress] = useState<number | null>(null),
     [adminCourses, setAdminCourses] = useState<Course[]>([]),
     [users, setUsers] = useState<UserReport[]>([]),
     [showAddUser, setShowAddUser] = useState(false),
@@ -414,12 +454,74 @@ function AcademyContent({
     [pendingCourseId, setPendingCourseId] = useState<string | null>(
       initialCourseId || null,
     ),
-    [pendingLessonId, setPendingLessonId] = useState<string | null>(null);
+    [pendingLessonId, setPendingLessonId] = useState<string | null>(null),
+    [companyDeletedState, setCompanyDeletedState] = useState<{
+      deletedCompany: string;
+      hasOtherCompanies: boolean;
+      availableCompaniesCount: number;
+    } | null>(null);
 
-  const notify = useCallback(
-    (e: unknown) => setError(e instanceof Error ? e.message : String(e)),
-    [],
-  );
+  const notify = useCallback((e: unknown) => {
+    if (
+      e &&
+      typeof e === "object" &&
+      (e as { code?: string }).code === "COMPANY_DELETED"
+    ) {
+      return;
+    }
+    setError(e instanceof Error ? e.message : String(e));
+  }, []);
+
+  // รับสัญญาณทันทีเมื่อ API หรือ Context ตรวจพบว่าบริษัทที่เปิดอยู่ถูกลบออกจากระบบ
+  useEffect(() => {
+    function handleCompanyDeletedEvent(event: Event) {
+      const detail = (
+        event as CustomEvent<{
+          deletedCompany?: string;
+          hasOtherCompanies?: boolean;
+          availableCompaniesCount?: number;
+        }>
+      ).detail;
+      try {
+        window.localStorage.removeItem("aag_active_company");
+      } catch {}
+      setCourses([]);
+      setProgress([]);
+      setSelected(null);
+      setEditor(null);
+      setError("");
+      setCompanyDeletedState({
+        deletedCompany: detail?.deletedCompany || "",
+        hasOtherCompanies: detail?.hasOtherCompanies ?? true,
+        availableCompaniesCount:
+          detail?.availableCompaniesCount ?? liveCompanies.length,
+      });
+    }
+    window.addEventListener("aag:company-deleted", handleCompanyDeletedEvent);
+    return () =>
+      window.removeEventListener(
+        "aag:company-deleted",
+        handleCompanyDeletedEvent,
+      );
+  }, [liveCompanies.length]);
+
+  useEffect(() => {
+    if (!user || !deletedCompanyCode) return;
+    try {
+      window.localStorage.removeItem("aag_active_company");
+    } catch {}
+    setCourses([]);
+    setProgress([]);
+    setSelected(null);
+    setEditor(null);
+    setCompanyDeletedState({
+      deletedCompany: deletedCompanyCode,
+      hasOtherCompanies: isAdminRole(user.role)
+        ? liveCompanies.length > 0
+        : allowedCompanies.some((c) => liveCompanies.includes(c)),
+      availableCompaniesCount: liveCompanies.length,
+    });
+  }, [user, deletedCompanyCode, allowedCompanies, liveCompanies]);
 
   const refreshCategories = useCallback(
     async (comp: Company = activeCompany) => {
@@ -473,7 +575,16 @@ function AcademyContent({
   const attemptedCourseFetchRef = useRef<string>("");
 
   useEffect(() => {
+    // ป้องกันเบราว์เซอร์ดึงหน้าหลักจาก Back-Forward Cache (bfcache) มาแสดงตอนกดปุ่มย้อนกลับ
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        window.location.reload();
+      }
+    };
+    window.addEventListener("pageshow", handlePageShow);
+
     let cancelled = false;
+    let redirectingToOnboarding = false;
     const controller = new AbortController();
 
     // ป้องกันหน้าหมุนค้างตลอดกาลหาก API ตอบสนองช้าหรือเครือข่ายหลุด
@@ -572,11 +683,33 @@ function AcademyContent({
         const sessionData = (await safeParseJson(res)) as ApiResponses["auth/session"] & {
           token?: string;
           error?: string;
+          code?: string;
+          deletedCompany?: string;
+          hasOtherCompanies?: boolean;
+          availableCompaniesCount?: number;
           courses?: PublicCourse[];
           progress?: Progress[];
           categories?: string[];
           activeCompany?: Company;
         };
+
+        if (res.status === 404 && sessionData?.code === "COMPANY_DELETED") {
+          try {
+            window.localStorage.removeItem("aag_active_company");
+          } catch {}
+          if (!cancelled) {
+            setCourses([]);
+            setProgress([]);
+            setSelected(null);
+            setEditor(null);
+            setCompanyDeletedState({
+              deletedCompany: sessionData.deletedCompany || bootstrapCompany,
+              hasOtherCompanies: sessionData.hasOtherCompanies ?? true,
+              availableCompaniesCount: sessionData.availableCompaniesCount ?? 1,
+            });
+          }
+          return;
+        }
 
         if (!res.ok) {
           throw new Error(
@@ -588,6 +721,14 @@ function AcademyContent({
 
         if (sessionData.user && sessionData.user.id) {
           setStoredAuthSession(sessionData.token, sessionData.user);
+          if (
+            !hasSelectedCompany(sessionData.user) &&
+            window.location.pathname !== "/onboarding/select-company"
+          ) {
+            redirectingToOnboarding = true;
+            routerRef.current.replace("/onboarding/select-company");
+            return;
+          }
           setUser(sessionData.user);
         } else {
           clearStoredAuthSession();
@@ -631,7 +772,7 @@ function AcademyContent({
       } finally {
         window.clearTimeout(abortTimer);
         window.clearTimeout(safetyTimer);
-        if (!cancelled) {
+        if (!cancelled && !redirectingToOnboarding) {
           setReady(true);
         }
       }
@@ -640,6 +781,7 @@ function AcademyContent({
     void initSession();
 
     return () => {
+      window.removeEventListener("pageshow", handlePageShow);
       cancelled = true;
       window.clearTimeout(abortTimer);
       window.clearTimeout(safetyTimer);
@@ -956,7 +1098,9 @@ function AcademyContent({
     setBusy(true);
     setError("");
     try {
-      const b = Object.fromEntries(new FormData(e.currentTarget));
+      const raw = Object.fromEntries(new FormData(e.currentTarget));
+      const identifier = String(raw.identifier ?? raw.email ?? "").trim();
+      const password = String(raw.password ?? "");
       const res = await fetch(getApiEndpoint("auth/login"), {
         method: "POST",
         credentials: "same-origin",
@@ -964,7 +1108,7 @@ function AcademyContent({
           "Content-Type": "application/json",
           "bypass-tunnel-reminder": "true",
         },
-        body: JSON.stringify(b),
+        body: JSON.stringify({ identifier, email: identifier, password }),
       });
       const d = await safeParseJson(res);
       if (!res.ok) throw new Error(d.error || "เกิดข้อผิดพลาดในการเข้าสู่ระบบ");
@@ -977,11 +1121,14 @@ function AcademyContent({
 
       if (d.user) {
         setStoredAuthSession(d.token, d.user);
-        setUser(d.user);
-        if (!d.user.company && window.location.pathname !== "/onboarding/select-company") {
-          window.location.href = "/onboarding/select-company";
+        if (
+          !hasSelectedCompany(d.user) &&
+          window.location.pathname !== "/onboarding/select-company"
+        ) {
+          router.replace("/onboarding/select-company");
           return;
         }
+        setUser(d.user);
         await refresh();
         window.scrollTo({ top: 0 });
       }
@@ -1015,10 +1162,18 @@ function AcademyContent({
       if (!r.ok)
         throw new Error(data.error || "รหัส OTP ไม่ถูกต้องหรือหมดอายุ");
       setStoredAuthSession(data.token, data.user);
-      setUser(data.user);
       setOtpStep("email");
       setOtpCode("");
       setOtpInfoMessage("");
+      if (
+        data.user &&
+        !hasSelectedCompany(data.user) &&
+        window.location.pathname !== "/onboarding/select-company"
+      ) {
+        router.replace("/onboarding/select-company");
+        return;
+      }
+      setUser(data.user);
       await refresh();
       window.scrollTo({ top: 0 });
     } catch (e) {
@@ -1118,6 +1273,11 @@ function AcademyContent({
     setMobile(false);
     setQuery("");
     setError("");
+    // ตรวจสอบกับเซิร์ฟเวอร์ทุกครั้งที่เปลี่ยนเมนู เพื่อให้ตัดออกจากหน้า Dashboard ทันทีหากบริษัทถูกลบระหว่างเปิดหน้าค้างไว้
+    if (user?.id) {
+      void refreshCompanies();
+      void refreshRef.current(activeCompanyLiveRef.current).catch(notify);
+    }
   }
 
   function openCertificatePage(course: PublicCourse) {
@@ -1197,24 +1357,25 @@ function AcademyContent({
           : total > 0
             ? Math.round((score / total) * 100)
             : 0;
-      const passThreshold =
-        typeof d.passThreshold === "number"
-          ? d.passThreshold
-          : total <= 1
-            ? 100
-            : 80;
+      const passingScore =
+        typeof d.passingScore === "number"
+          ? d.passingScore
+          : typeof d.passThreshold === "number"
+            ? d.passThreshold
+            : resolveCoursePassingScore(selected);
 
       const result: QuizSubmitResult = {
         passed: Boolean(d.passed),
         score,
         total,
         percent: pct,
-        passThreshold,
+        passingScore,
+        passThreshold: passingScore,
       };
       setQuizResult(
         result.passed
-          ? `ผ่านแบบทดสอบแล้ว! ได้ ${result.score}/${result.total} คะแนน (${result.percent}%) ใบประกาศนียบัตรของคุณพร้อมแล้ว`
-          : `ยังไม่ผ่านเกณฑ์ (ได้ ${result.score}/${result.total} คะแนน · ${result.percent}%) ลองทบทวนบทเรียนแล้วตอบอีกครั้ง`,
+          ? `ผ่านแบบทดสอบแล้ว! ได้ ${result.score}/${result.total} คะแนน (${result.percent}% · เกณฑ์ผ่าน ${result.passingScore}%) ใบประกาศนียบัตรของคุณพร้อมแล้ว`
+          : `ยังไม่ผ่านเกณฑ์ (ได้ ${result.score}/${result.total} คะแนน · ${result.percent}% — ต้องการอย่างน้อย ${result.passingScore}%) ลองทบทวนบทเรียนแล้วตอบอีกครั้ง`,
       );
       await refresh();
       return result;
@@ -1229,11 +1390,17 @@ function AcademyContent({
   async function handleSingleVideoUpload(index: number, file: File) {
     if (!editor) return;
     setUploadingIndex(index);
-    setUploadStatus("กำลังประมวลผลและอัปโหลดวิดีโอ…");
+    setUploadProgress(0);
+    setUploadStatus(`กำลังอัปโหลด ${file.name}… 0%`);
     try {
       const [duration, uploadRes] = await Promise.all([
         detectVideoDuration(file),
-        uploadVideoFile(file),
+        uploadVideoFile(file, (progress) => {
+          setUploadProgress(progress.percent);
+          setUploadStatus(
+            `กำลังอัปโหลด ${file.name}… ${progress.percent}%`,
+          );
+        }),
       ]);
       const cleanTitle = formatLessonTitle(file.name, index);
       const durSeconds = duration > 0 ? duration : 60;
@@ -1261,6 +1428,7 @@ function AcademyContent({
       notify(e);
     } finally {
       setUploadingIndex(null);
+      setUploadProgress(null);
       setUploadStatus("");
     }
   }
@@ -1268,18 +1436,34 @@ function AcademyContent({
   async function handleBatchVideoUpload(files: FileList | File[]) {
     if (!editor || !files.length) return;
     setUploadingIndex(-1);
+    setUploadProgress(0);
     try {
       const newLessons: CourseDraft["lessons"] = [];
       const fileList = Array.from(files);
+      const totalBatchBytes = fileList.reduce((sum, f) => sum + f.size, 0);
+      let completedBytesBeforeCurrent = 0;
+
       for (let i = 0; i < fileList.length; i++) {
         const file = fileList[i];
         setUploadStatus(
-          `กำลังนำเข้า (${i + 1}/${fileList.length}): ${file.name}…`,
+          `กำลังนำเข้า (${i + 1}/${fileList.length}): ${file.name}… 0%`,
         );
         const [duration, uploadRes] = await Promise.all([
           detectVideoDuration(file),
-          uploadVideoFile(file),
+          uploadVideoFile(file, (progress) => {
+            const overallBytes =
+              completedBytesBeforeCurrent + progress.uploadedBytes;
+            const overallPercent =
+              totalBatchBytes > 0
+                ? Math.min(100, Math.round((overallBytes / totalBatchBytes) * 100))
+                : Math.round(((i + 1) / fileList.length) * 100);
+            setUploadProgress(overallPercent);
+            setUploadStatus(
+              `กำลังนำเข้า (${i + 1}/${fileList.length}): ${file.name}… ${progress.percent}%`,
+            );
+          }),
         ]);
+        completedBytesBeforeCurrent += file.size;
         const cleanTitle = formatLessonTitle(file.name, i);
         const durSeconds = duration > 0 ? duration : 60;
         newLessons.push({
@@ -1308,6 +1492,7 @@ function AcademyContent({
       notify(e);
     } finally {
       setUploadingIndex(null);
+      setUploadProgress(null);
       setUploadStatus("");
     }
   }
@@ -1409,11 +1594,50 @@ function AcademyContent({
         };
       });
 
+      // ป้องกันการส่งไฟล์วิดีโอแบบ Base64 ปนไปใน JSON Payload ตอนบันทึกคอร์ส
+      const hasBase64Video =
+        editor.lessons.some((l) =>
+          String(l.videoUrl || "").trim().toLowerCase().startsWith("data:video"),
+        ) ||
+        String(editor.thumbnail || "").trim().toLowerCase().startsWith("data:video");
+      if (hasBase64Video) {
+        throw new Error(
+          "ตรวจพบข้อมูลวิดีโอแบบ Base64 กรุณาอัปโหลดไฟล์วิดีโอผ่านปุ่มอัปโหลดก่อนบันทึกคอร์ส",
+        );
+      }
+
+      const normalizedPassingScore =
+        editor.passingScore === undefined ||
+        editor.passingScore === null ||
+        String(editor.passingScore).trim() === ""
+          ? DEFAULT_PASSING_SCORE
+          : Math.round(Number(editor.passingScore));
+
+      const includeSignatory =
+        typeof editor.includeCertificateSignatory === "boolean"
+          ? editor.includeCertificateSignatory
+          : Boolean(
+              editor.certificateSignatoryName?.trim() ||
+                editor.certificateSignatoryTitle?.trim() ||
+                editor.certificateSignatureUrl?.trim(),
+            );
+
       const coursePayload: CourseDraft = {
         ...editor,
         company: targetCompany,
         companyId: targetCompany,
         companyCode: targetCompany,
+        passingScore: normalizedPassingScore,
+        includeCertificateSignatory: includeSignatory,
+        certificateSignatoryName: includeSignatory
+          ? editor.certificateSignatoryName?.trim() || undefined
+          : undefined,
+        certificateSignatoryTitle: includeSignatory
+          ? editor.certificateSignatoryTitle?.trim() || undefined
+          : undefined,
+        certificateSignatureUrl: includeSignatory
+          ? editor.certificateSignatureUrl?.trim() || undefined
+          : undefined,
         quiz: normalizedQuizzes[0],
         quizzes: normalizedQuizzes,
         thumbnail: editor.thumbnail?.trim() || undefined,
@@ -1591,26 +1815,43 @@ function AcademyContent({
   }
 
   async function handleDeleteUser(u: UserReport) {
+    const label = u.email || u.username || u.id;
     if (
       !window.confirm(
-        `ต้องการลบผู้ใช้งาน "${u.name}" (${u.email}) ออกจากระบบหรือไม่?`,
+        `ต้องการลบผู้ใช้งาน "${u.name}" (${label}) ออกจากระบบหรือไม่?`,
       )
     )
       return;
     setBusy(true);
     try {
       await api(
-        "admin/users/" + encodeURIComponent(u.id || u.email),
+        "admin/users/" + encodeURIComponent(u.id || u.email || u.username || ""),
         "DELETE",
       );
       setUsers((prev) =>
-        prev.filter((item) => item.id !== u.id && item.email !== u.email),
+        prev.filter((item) => {
+          if (u.id && item.id) return item.id !== u.id;
+          if (u.email && item.email) return item.email !== u.email;
+          if (u.username && item.username) return item.username !== u.username;
+          return item !== u;
+        }),
       );
     } catch (err) {
       notify(err);
     } finally {
       setBusy(false);
     }
+  }
+
+  if (companyDeletedState) {
+    return (
+      <CompanyDeletedScreen
+        deletedCompany={companyDeletedState.deletedCompany}
+        hasOtherCompanies={companyDeletedState.hasOtherCompanies}
+        availableCompaniesCount={companyDeletedState.availableCompaniesCount}
+        onAfterClear={() => setCompanyDeletedState(null)}
+      />
+    );
   }
 
   if (!ready)
@@ -1732,6 +1973,7 @@ function AcademyContent({
           fallback={fallback}
           navigate={navigate}
           openProfileModal={() => setProfileModalOpen(true)}
+          onLogout={handleLogout}
           isCollapsed={isSidebarCollapsed}
         />
         <main className="content pt-20 md:pt-24">
@@ -1799,6 +2041,7 @@ function AcademyContent({
                 busy={busy}
                 uploadingIndex={uploadingIndex}
                 uploadStatus={uploadStatus}
+                uploadProgress={uploadProgress}
                 uploadCoverImage={uploadCoverImage}
                 saveCourse={saveCourse}
                 removeCourse={removeCourse}

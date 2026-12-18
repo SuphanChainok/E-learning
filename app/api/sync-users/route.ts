@@ -1,12 +1,14 @@
 import { NextResponse, type NextRequest } from "next/server";
 import {
   getGraphClient,
+  getGraphAppAccessToken,
   buildUserBulkWriteOps,
   type GraphUser,
 } from "../../../lib/microsoftGraph.ts";
+import { ensureMicrosoftAvatarWithResult } from "../../../lib/microsoft-avatar-sync.ts";
 import { database, userBy } from "../../../lib/store.ts";
-import { readSession } from "../../../lib/security.ts";
 import { isAdminRole, type User } from "../../../lib/types.ts";
+import { readSession } from "../../../lib/security.ts";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -61,6 +63,110 @@ async function syncUsersFromGraph() {
     { $set: { role: "employee" } },
   );
 
+  // ดึงรูปโปรไฟล์อัตโนมัติผ่าน ensureMicrosoftAvatar สำหรับพนักงานทุกคนที่ซิงค์เข้ามา
+  let photosSynced = 0;
+  let photosSkippedCustom = 0;
+  let photosSkippedRecent = 0;
+  let photosMissing = 0;
+  let photosFailed = 0;
+  let photoPermissionError: string | null = null;
+
+  try {
+    const syncedAzureIds = users
+      .map((u) => u?.id?.trim())
+      .filter((id): id is string => Boolean(id));
+
+    if (syncedAzureIds.length > 0) {
+      const dbUsers = await usersCollection
+        .find(
+          { azureId: { $in: syncedAzureIds } },
+          {
+            projection: {
+              _id: 0,
+              id: 1,
+              azureId: 1,
+              email: 1,
+              userPrincipalName: 1,
+              avatarUrl: 1,
+              avatarSource: 1,
+              avatarSyncedAt: 1,
+            },
+          },
+        )
+        .toArray();
+
+      const appAccessToken = await getGraphAppAccessToken();
+      const concurrency = 8;
+      let cursor = 0;
+      let stopForForbidden = false;
+
+      const worker = async () => {
+        while (!stopForForbidden) {
+          const idx = cursor++;
+          if (idx >= dbUsers.length) break;
+          const dbUser = dbUsers[idx];
+          const normalizedTarget = {
+            id: dbUser.id || dbUser.azureId || "",
+            azureId: dbUser.azureId,
+            email: dbUser.email,
+            userPrincipalName: dbUser.userPrincipalName,
+            avatarUrl: dbUser.avatarUrl,
+            avatarSource: dbUser.avatarSource,
+            avatarSyncedAt: dbUser.avatarSyncedAt,
+          };
+
+          const avatarResult = await ensureMicrosoftAvatarWithResult(
+            normalizedTarget,
+            { appAccessToken },
+          );
+
+          switch (avatarResult.outcome) {
+            case "synced":
+              photosSynced++;
+              break;
+            case "skipped_custom":
+              photosSkippedCustom++;
+              break;
+            case "skipped_recent":
+              photosSkippedRecent++;
+              break;
+            case "missing":
+              photosMissing++;
+              break;
+            case "forbidden":
+              photosFailed++;
+              photoPermissionError =
+                avatarResult.message ||
+                "ขาดสิทธิ์ User.Read.All ใน Microsoft Entra ID (403)";
+              stopForForbidden = true;
+              break;
+            case "error":
+              photosFailed++;
+              break;
+            default:
+              break;
+          }
+        }
+      };
+
+      await Promise.all(
+        Array.from(
+          { length: Math.min(concurrency, Math.max(1, dbUsers.length)) },
+          () => worker(),
+        ),
+      );
+
+      console.log(
+        `[Azure Sync] Photo summary -> synced=${photosSynced}, skippedCustom=${photosSkippedCustom}, skippedRecent=${photosSkippedRecent}, missing=${photosMissing}, failed=${photosFailed}`,
+      );
+    }
+  } catch (photoErr) {
+    console.warn(
+      "[Azure Sync] ข้ามการซิงค์รูปโปรไฟล์จาก Microsoft:",
+      photoErr instanceof Error ? photoErr.message : photoErr,
+    );
+  }
+
   return {
     ok: true,
     message: "ซิงค์ข้อมูลผู้ใช้จาก Azure Entra ID สำเร็จ",
@@ -71,6 +177,12 @@ async function syncUsersFromGraph() {
     upsertedCount: result.upsertedCount,
     modifiedCount: result.modifiedCount,
     matchedCount: result.matchedCount,
+    photosSynced,
+    photosSkippedCustom,
+    photosSkippedRecent,
+    photosMissing,
+    photosFailed,
+    ...(photoPermissionError ? { photoPermissionError } : {}),
   };
 }
 
